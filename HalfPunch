@@ -8,7 +8,7 @@ if game.PlaceId ~= PlaceId then
             env.__HPHubStop = nil
         end
     end
-    warn(("[Avellé] Wrong game. This hub only runs on PlaceId %d (current: %d)."):format(PlaceId, game.PlaceId))
+    warn(("[Zentynal] Wrong game. This hub only runs on PlaceId %d (current: %d)."):format(PlaceId, game.PlaceId))
     return
 end
 
@@ -19,20 +19,11 @@ local CollectionService = game:GetService("CollectionService")
 
 local LocalPlayer = Players.LocalPlayer
 
-local repo         = "https://raw.githubusercontent.com/deividcomsono/Obsidian/main/"
-local Library      = loadstring(game:HttpGet(repo .. "Library.lua"))()
-local SaveManager  = loadstring(game:HttpGet(repo .. "addons/SaveManager.lua"))()
-local ThemeManager = loadstring(game:HttpGet(repo .. "addons/ThemeManager.lua"))()
-local Toggles      = Library.Toggles
-local Options      = Library.Options
+local HUB_URL = "https://raw.githubusercontent.com/HopeThisWorkPpp/Beyond-nen/main/ZentynalHub.lua"
+local genv = (type(getgenv) == "function" and getgenv()) or _G
+local Hub = genv.ZentynalHub or loadstring(game:HttpGet(HUB_URL))()
 
-Library.ForceCheckbox = true
-SaveManager:SetLibrary(Library)
-ThemeManager:SetLibrary(Library)
-SaveManager:SetFolder("HalfPunchHub/Configs")
-ThemeManager:SetFolder("HalfPunchHub/Themes")
-
-local env = (type(getgenv) == "function" and getgenv()) or _G
+local env = genv
 
 if type(env.__HPHubStop) == "function" then
     pcall(env.__HPHubStop)
@@ -109,7 +100,7 @@ if not env.__HPConfigClone then
     env.__HPConfigClone = targetCfg
 end
 
-swapCfgUpvalues(origConfig, targetCfg)
+pcall(swapCfgUpvalues, origConfig, targetCfg)
 
 local ORIG = {
     WalkSpeed         = origConfig.WalkSpeed           or 16,
@@ -423,16 +414,18 @@ local function wrapOnHit(opts)
 end
 
 if type(getgc) == "function" and LocalPlayer.Character then
-    for _, obj in ipairs(getgc(true)) do
-        if type(obj) == "table"
-            and rawget(obj, "char") == LocalPlayer.Character
-            and not rawget(obj, "destroyed")
-            and type(rawget(obj, "opts")) == "table"
-        then
-            activeCtrl = obj
-            wrapOnHit(obj.opts)
+    pcall(function()
+        for _, obj in ipairs(getgc(true)) do
+            if type(obj) == "table"
+                and rawget(obj, "char") == LocalPlayer.Character
+                and not rawget(obj, "destroyed")
+                and type(rawget(obj, "opts")) == "table"
+            then
+                activeCtrl = obj
+                wrapOnHit(obj.opts)
+            end
         end
-    end
+    end)
 end
 
 if makeWritable(Controller) then
@@ -654,257 +647,71 @@ local noClipConn = RunService.Stepped:Connect(function()
     end
 end)
 
-local Window = Library:CreateWindow({
-    Title               = "Avellé",
-    Footer              = "HalfPunch | v1.0.0",
-    NotifySide          = "Right",
-    EnableSidebarResize = true,
-})
+-- Zentynal UI
+local Window = Hub.Create({ Game = "Half Punch" })
 
-local Tabs = {
-    Combat   = Window:AddTab("Combat",      "sword"),
-    Movement = Window:AddTab("Movement",    "zap"),
-    Power    = Window:AddTab("Power",       "activity"),
-    UI       = Window:AddTab("UI Settings", "settings"),
-}
+Window:AddGroup("Half Punch")
+local tCombat   = Window:AddTab("Combat",   "Combat")
+local tMovement = Window:AddTab("Movement", "Movement")
+local tPower    = Window:AddTab("Power",    "Power")
 
-local killAuraBox = Tabs.Combat:AddLeftGroupbox("Kill Aura")
+-- Combat
+local ka = tCombat:Section("Kill Aura", "Left")
+ka:Toggle({ Text = "Enable Kill Aura", Default = false, Description = "Automatically attacks nearby enemies",
+    Callback = function(v) FEAT.killAura = v end })
+ka:Slider({ Text = "Range", Min = 3, Max = 30, Default = 10.5, Increment = 0.1, Format = "%.1f",
+    Callback = function(v) FEAT.auraRange = v end })
+ka:Slider({ Text = "Attack Cooldown (s)", Min = 0.05, Max = 1, Default = 0.13, Increment = 0.01, Format = "%.2f",
+    Callback = function(v) FEAT.auraCooldown = v end })
+ka:Dropdown({ Text = "Priority Target Part", Options = { "Head", "UpperTorso", "LowerTorso" }, Default = "Head",
+    Callback = function(v) FEAT.auraTargetPart = v end })
 
-killAuraBox:AddToggle("killAura", {
-    Text    = "Enable Kill Aura",
-    Default = false,
-    Tooltip = "Automatically attacks nearby enemies",
-})
-killAuraBox:AddSlider("auraRange", {
-    Text     = "Range",
-    Default  = 10.5,
-    Min      = 3.0,
-    Max      = 30.0,
-    Rounding = 1,
-    Tooltip  = "Attack and detection radius",
-})
-killAuraBox:AddSlider("auraCooldown", {
-    Text     = "Attack Cooldown (s)",
-    Default  = 0.13,
-    Min      = 0.05,
-    Max      = 1.0,
-    Rounding = 2,
-    Tooltip  = "Delay between each aura hit",
-})
-killAuraBox:AddDropdown("auraTargetPart", {
-    Text    = "Priority Target Part",
-    Default = "Head",
-    Values  = { "Head", "UpperTorso", "LowerTorso" },
-    Tooltip = "Body part the aura prioritises hitting first",
-})
+local df = tCombat:Section("Defense", "Right")
+df:Toggle({ Text = "Auto High Guard Block", Default = false, Description = "Blocks incoming attacks with a high guard",
+    Callback = function(v) FEAT.autoGuard = v applyGuardConfig() end })
+df:Toggle({ Text = "Unbreakable Balance", Default = false, Description = "Prevents knockdowns and balance loss",
+    Callback = function(v) FEAT.unbreakBalance = v applyBalance() end })
+df:Toggle({ Text = "No Wall Slam Damage", Default = false,
+    Callback = function(v) FEAT.noWallSlam = v applyNoWallSlam() end })
 
-local defenseBox = Tabs.Combat:AddRightGroupbox("Defense")
+-- Movement
+local fl = tMovement:Section("Fly", "Left")
+fl:Toggle({ Text = "Enable Fly", Default = false, Description = "Uses the game's built-in fly system",
+    Callback = function(v)
+        FEAT.fly = v
+        targetCfg.FlySpeed = FEAT.flySpeed
+        applyFly(LocalPlayer.Character)
+    end })
+fl:Slider({ Text = "Fly Speed", Min = 10, Max = 300, Default = 45, Format = "%d",
+    Callback = function(v)
+        FEAT.flySpeed = v
+        targetCfg.FlySpeed = v
+        if FEAT.fly then applyFly(LocalPlayer.Character) end
+    end })
 
-defenseBox:AddToggle("autoGuard", {
-    Text    = "Auto High Guard Block",
-    Default = false,
-    Tooltip = "Automatically blocks incoming attacks with a high guard",
-})
-defenseBox:AddDivider()
-defenseBox:AddToggle("unbreakBalance", {
-    Text    = "Unbreakable Balance",
-    Default = false,
-    Tooltip = "Prevents all knockdowns and balance loss",
-})
-defenseBox:AddToggle("noWallSlam", {
-    Text    = "No Wall Slam Damage",
-    Default = false,
-    Tooltip = "Prevents wall collision damage from affecting you",
-})
+local mb = tMovement:Section("Movement Boost", "Left")
+mb:Toggle({ Text = "Enable Movement Boost", Default = false,
+    Callback = function(v) FEAT.movementBoost = v applyMovement() end })
+mb:Slider({ Text = "Speed Multiplier", Min = 1, Max = 6, Default = 1.65, Increment = 0.05, Format = "%.2f",
+    Callback = function(v) FEAT.speedMult = v if FEAT.movementBoost then applyMovement() end end })
+mb:Slider({ Text = "Jump Multiplier", Min = 1, Max = 6, Default = 1.5, Increment = 0.05, Format = "%.2f",
+    Callback = function(v) FEAT.jumpMult = v if FEAT.movementBoost then applyMovement() end end })
 
-local flyBox = Tabs.Movement:AddLeftGroupbox("Fly")
+local ax = tMovement:Section("Air & Extras", "Right")
+ax:Toggle({ Text = "Air Control", Default = false, Callback = function(v) FEAT.airControl = v end })
+ax:Toggle({ Text = "No Clip", Default = false, Callback = function(v) FEAT.noClip = v end })
 
-flyBox:AddToggle("fly", {
-    Text    = "Enable Fly",
-    Default = false,
-    Tooltip = "Activates the game's built-in fly system",
-})
-flyBox:AddSlider("flySpeed", {
-    Text     = "Fly Speed",
-    Default  = 45,
-    Min      = 10,
-    Max      = 300,
-    Rounding = 0,
-    Tooltip  = "Speed while flying",
-})
+-- Power
+local ck = tPower:Section("Custom Knockup", "Left")
+ck:Toggle({ Text = "Enable Custom Knockup", Default = false, Description = "Modify outgoing hit power and incoming knockback",
+    Callback = function(v) FEAT.customKnockup = v applyKnockupConfig() end })
+ck:Slider({ Text = "Outgoing Hit Speed", Min = 5, Max = 300, Default = 90, Format = "%d",
+    Callback = function(v) FEAT.outgoingSpeed = v if FEAT.customKnockup then applyKnockupConfig() end end })
+ck:Slider({ Text = "Incoming Knockback Mult", Min = 0, Max = 1, Default = 0.2, Increment = 0.01, Format = "%.2f",
+    Callback = function(v) FEAT.incomingMult = v if FEAT.customKnockup then applyKnockupConfig() end end })
 
-local moveBox = Tabs.Movement:AddLeftGroupbox("Movement Boost")
-
-moveBox:AddToggle("movementBoost", {
-    Text    = "Enable Movement Boost",
-    Default = false,
-    Tooltip = "Applies speed and jump multipliers",
-})
-moveBox:AddSlider("speedMult", {
-    Text     = "Speed Multiplier",
-    Default  = 1.65,
-    Min      = 1.0,
-    Max      = 6.0,
-    Rounding = 2,
-    Tooltip  = "Multiplier applied to walk and sprint speed",
-})
-moveBox:AddSlider("jumpMult", {
-    Text     = "Jump Multiplier",
-    Default  = 1.5,
-    Min      = 1.0,
-    Max      = 6.0,
-    Rounding = 2,
-    Tooltip  = "Multiplier applied to jump velocity",
-})
-
-local airBox = Tabs.Movement:AddRightGroupbox("Air & Extras")
-
-airBox:AddToggle("airControl", {
-    Text    = "Air Control",
-    Default = false,
-    Tooltip = "Gives full directional control while airborne",
-})
-airBox:AddDivider()
-airBox:AddToggle("noClip", {
-    Text    = "No Clip",
-    Default = false,
-    Tooltip = "Walk through walls and terrain",
-})
-
-local knockupBox = Tabs.Power:AddLeftGroupbox("Custom Knockup")
-
-knockupBox:AddToggle("customKnockup", {
-    Text    = "Enable Custom Knockup",
-    Default = false,
-    Tooltip = "Modify outgoing hit power and incoming knockback",
-})
-knockupBox:AddSlider("outgoingSpeed", {
-    Text     = "Outgoing Hit Speed",
-    Default  = 90,
-    Min      = 5,
-    Max      = 300,
-    Rounding = 0,
-    Tooltip  = "Power/speed of your outgoing hits",
-})
-knockupBox:AddSlider("incomingMult", {
-    Text     = "Incoming Knockback Mult",
-    Default  = 0.2,
-    Min      = 0.0,
-    Max      = 1.0,
-    Rounding = 2,
-    Tooltip  = "0 = no knockback received, 1 = full",
-})
-
-local miscBox = Tabs.Power:AddRightGroupbox("Misc")
-
-miscBox:AddToggle("infiniteStamina", {
-    Text    = "Infinite Stamina",
-    Default = false,
-    Tooltip = "Stamina never depletes",
-})
-
-local uiBox = Tabs.UI:AddLeftGroupbox("Interface")
-
-uiBox:AddToggle("showKeybinds", { Text = "Show Keybinds", Default = false })
-uiBox:AddToggle("compactUI",    { Text = "Compact UI",    Default = false })
-uiBox:AddSlider("cornerRadius", { Text = "Corner Radius", Default = 0, Min = 0, Max = 20 })
-uiBox:AddDivider()
-uiBox:AddButton({
-    Text = "Unload",
-    Func = function() Library:Unload() end,
-})
-
-SaveManager:BuildConfigSection(Tabs.UI)
-ThemeManager:ApplyToTab(Tabs.UI)
-
-Toggles.killAura:OnChanged(function(v)
-    FEAT.killAura = v
-end)
-
-Options.auraRange:OnChanged(function(v)
-    FEAT.auraRange = v
-end)
-
-Options.auraCooldown:OnChanged(function(v)
-    FEAT.auraCooldown = v
-end)
-
-Options.auraTargetPart:OnChanged(function(v)
-    FEAT.auraTargetPart = v
-end)
-
-Toggles.autoGuard:OnChanged(function(v)
-    FEAT.autoGuard = v
-    applyGuardConfig()
-end)
-
-Toggles.unbreakBalance:OnChanged(function(v)
-    FEAT.unbreakBalance = v
-    applyBalance()
-end)
-
-Toggles.noWallSlam:OnChanged(function(v)
-    FEAT.noWallSlam = v
-    applyNoWallSlam()
-end)
-
-Toggles.fly:OnChanged(function(v)
-    FEAT.fly = v
-    targetCfg.FlySpeed = FEAT.flySpeed
-    applyFly(LocalPlayer.Character)
-end)
-
-Options.flySpeed:OnChanged(function(v)
-    FEAT.flySpeed = v
-    targetCfg.FlySpeed = v
-    if FEAT.fly then applyFly(LocalPlayer.Character) end
-end)
-
-Toggles.movementBoost:OnChanged(function(v)
-    FEAT.movementBoost = v
-    applyMovement()
-end)
-
-Options.speedMult:OnChanged(function(v)
-    FEAT.speedMult = v
-    if FEAT.movementBoost then applyMovement() end
-end)
-
-Options.jumpMult:OnChanged(function(v)
-    FEAT.jumpMult = v
-    if FEAT.movementBoost then applyMovement() end
-end)
-
-Toggles.airControl:OnChanged(function(v)
-    FEAT.airControl = v
-end)
-
-Toggles.noClip:OnChanged(function(v)
-    FEAT.noClip = v
-end)
-
-Toggles.customKnockup:OnChanged(function(v)
-    FEAT.customKnockup = v
-    applyKnockupConfig()
-end)
-
-Options.outgoingSpeed:OnChanged(function(v)
-    FEAT.outgoingSpeed = v
-    if FEAT.customKnockup then applyKnockupConfig() end
-end)
-
-Options.incomingMult:OnChanged(function(v)
-    FEAT.incomingMult = v
-    if FEAT.customKnockup then applyKnockupConfig() end
-end)
-
-Toggles.infiniteStamina:OnChanged(function(v)
-    FEAT.infiniteStamina = v
-end)
-
-Toggles.showKeybinds:OnChanged(function(v) Library.KeybindFrame.Visible = v end)
-Toggles.compactUI:OnChanged(function(v)    Window:SetCompact(v) end)
-Options.cornerRadius:OnChanged(function(v) Window:SetCornerRadius(v) end)
+local ms = tPower:Section("Misc", "Right")
+ms:Toggle({ Text = "Infinite Stamina", Default = false, Callback = function(v) FEAT.infiniteStamina = v end })
 
 env.__HPHubStop = function()
     FEAT.killAura = false
@@ -913,7 +720,4 @@ env.__HPHubStop = function()
     noClipConn:Disconnect()
 end
 
-SaveManager:LoadAutoloadConfig()
-ThemeManager:LoadDefault()
-ThemeManager:ApplyTheme("Catppuccin")
-ThemeManager:ThemeUpdate()
+Hub.AddSettings(Window)
