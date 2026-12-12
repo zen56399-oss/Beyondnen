@@ -1,6 +1,8 @@
 -- Zentynal | Fight in a Town
--- Combat Menu: Anti Knockback, Anti Stun, Anti Hit Slow, Auto Dodge, Fast Attack, Auto Aim Head,
--- Anti Lag, Free Trick Pass, Movement Boost. Feature logic by Gino (Ginour), ported to Zentynal UI.
+-- Combat Menu: Anti Knockback, Anti Stun, Anti Hit Slow, Auto Dodge (direction, timing, filters), Fast Attack,
+-- Auto Aim Head, Anti Lag, Free Trick Pass, Movement Boost, Auto Punish / Auto Grab / Dash Punish, Hitbox Extender,
+-- Parkour tweaks, Player ESP, Vault code helper.
+-- Core feature logic by Gino (Ginour); counter, hitbox, parkour, ESP and vault modules adapted from Eze Hub.
 -- All toggles reverse without rejoining, except Free Trick Pass, which the game caches until you rejoin.
 
 local PlaceIds = { [8839087061] = true, [127277800547133] = true }
@@ -46,11 +48,23 @@ local S = {
     AutoAimHead = false, AntiLag = false, FreeTrickPass = false,
     MoveBoost = false, Move_Walk = 14, Move_Jog = 24, Move_Sprint = 34, Move_Run = 38, Move_Max = 40, Move_Top = 44,
     Move_Jump = 6, Move_Slide = 1.3, Move_WallRun = 20,
+    -- dodge extras
+    DodgeM1 = true, DodgeHeavy = true, DodgeGrab = true, DodgeFacing = true, DodgeDir = "Auto", DodgeOffset = 0,
+    -- counter
+    Punish = false, PunishMove = "Heavy", AutoGrab = false, GrabRange = 5,
+    DashPunish = false, DashMove = "M1", DashRange = 8, AutoFists = false,
+    -- hitbox
+    Hitbox = false, HitReach = 1, HitWidth = 0.5,
+    -- parkour
+    Parkour = false, ParkourReach = 3, ClimbUp = 3, WallNoLoss = false, WallInf = false,
+    NoCooldowns = false, NoLandLock = false, LongSlide = false, NoFallRagdoll = false,
+    -- visuals
+    ESP = false, ESPInfo = true, ESPMax = 300, VaultESP = false, VaultAuto = false,
 }
 local CFG = "ZentynalFightInATown.json"
 pcall(function()
     local t = HttpService:JSONDecode(readfile(CFG))
-    for k, v in pairs(t) do if type(S[k]) == "number" and type(v) == "number" then S[k] = v end end
+    for k, v in pairs(t) do if S[k] ~= nil and type(v) ~= "boolean" and type(S[k]) == type(v) then S[k] = v end end
 end)
 local function save() pcall(function() writefile(CFG, HttpService:JSONEncode(S)) end) end
 
@@ -568,7 +582,7 @@ local function AimHeadStart()
 
     local active = true
     local cmc = cfg.Combat
-    local reach = cmc.Reach or 5.6
+    local reach = (GENV.ZFiatBase and GENV.ZFiatBase[1]) or cmc.Reach or 5.6
     local neckOff = cmc.Neck or 1.1
     local maxPitch = math.rad(cmc.Pitch or 50)
     local aimDist = reach * 0.6
@@ -853,6 +867,7 @@ local function AutoDodgeStart()
         return sty.Default
     end
     local function isFcg(mdl, apos)
+        if not S.DodgeFacing then return true end
         local mrt = gRt(lp)
         local rot = mdl:FindFirstChild("HumanoidRootPart")
         if not mrt or not rot then return false end
@@ -891,20 +906,59 @@ local function AutoDodgeStart()
         end
         return sFrI(idx, swp)
     end
-    local function dge(way)
+    local function pickWay(way, apos)
+        local mode = S.DodgeDir
+        if mode == "Left" then return 1 elseif mode == "Right" then return 2 elseif mode == "Back" then return 3 end
+        if mode ~= "Smart" then return way end
+        local mrt = gRt(lp)
+        if not mrt or not apos then return way end
+        local away = Vector3.new(mrt.Position.X - apos.X, 0, mrt.Position.Z - apos.Z)
+        away = away.Magnitude > 0.01 and away.Unit or -mrt.CFrame.LookVector
+        local cf = mrt.CFrame
+        local dirs = { -cf.RightVector, cf.RightVector, -cf.LookVector }
+        local straight = way == 3
+        local best, score = way, -math.huge
+        for w, v in ipairs(dirs) do
+            v = Vector3.new(v.X, 0, v.Z)
+            if v.Magnitude > 0.01 then
+                local a = v.Unit:Dot(away)
+                local sc = straight and a or (1 - math.abs(a)) + a * 0.5
+                if sc > score then best, score = w, sc end
+            end
+        end
+        return best
+    end
+    -- hitAt = estimated time the attack lands; used to retry while the weave is on cooldown or blocked
+    local function dge(way, hitAt)
         if not S.AutoDodge then return end
-        if not cmb.canAct() then return end
+        local okI, ins = pcall(cmb.inspect)
+        local cd = (okI and type(ins) == "table" and tonumber(ins.weaveReady)) or 0
+        if cd > 0 then
+            if hitAt and os.clock() + cd < hitAt - 0.02 then
+                task.delay(cd + 0.01, function() dge(way, hitAt) end)
+            end
+            return
+        end
+        if not cmb.canAct() then
+            if hitAt and os.clock() < hitAt - 0.03 then
+                task.delay(1 / 60, function() dge(way, hitAt) end)
+            end
+            return
+        end
         pcall(cmb.weave, way)
     end
     local function sched(apos, lst, way, off)
         local png = gPng()
+        way = pickWay(way, apos)
+        local offset = off + (S.DodgeOffset or 0) / 1000
         for _, tim in lst do
-            local wtt = tim - TIM * BIA - png - off
+            local wtt = tim - TIM * BIA - png - offset
+            local hitAt = os.clock() + tim - png
             if wtt <= 0 then
-                dge(way)
+                dge(way, hitAt)
             else
                 task.delay(wtt, function()
-                    if inRng(apos, 3) then dge(way) end
+                    if inRng(apos, 3) then dge(way, hitAt) end
                 end)
             end
         end
@@ -927,6 +981,7 @@ local function AutoDodgeStart()
         if me and dat.entity == me then return end
         local knm = KNM[dat.kind]
         if not knm then return end
+        if (knm == "M1" and not S.DodgeM1) or (knm == "Heavy" and not S.DodgeHeavy) then return end
         local mdl = gMdl(dat.entity)
         if not mdl then return end
         local plr = Players:GetPlayerFromCharacter(mdl)
@@ -940,7 +995,7 @@ local function AutoDodgeStart()
     end)
 
     rms.GrabTried:listen(function(dat)
-        if not S.AutoDodge then return end
+        if not S.AutoDodge or not S.DodgeGrab then return end
         local me = gMe()
         if me and dat.id == me then return end
         local mdl = gMdl(dat.id)
@@ -1097,6 +1152,508 @@ local function FreeTrickPassStart()
     end
 end
 
+---------------------------------------------------------------- SHARED (config, field setter, dropdown helper)
+local ConfigMod = req(RS:WaitForChild("Shared"):WaitForChild("Config"))
+local SharedF = RS:WaitForChild("Shared")
+
+local function setField(t, k, v)
+    if type(t) ~= "table" or t[k] == v then return end
+    pcall(function()
+        local frozen = table.isfrozen and table.isfrozen(t)
+        if frozen and setreadonly then setreadonly(t, false) end
+        t[k] = v
+        if frozen and setreadonly then setreadonly(t, true) end
+    end)
+end
+
+local function dropdown(sec, name, key, options, cb)
+    sec:Dropdown({
+        Text = name, Options = options, Default = S[key],
+        Callback = function(v)
+            if type(v) ~= "string" then return end
+            S[key] = v save()
+            if cb then pcall(cb, v) end
+        end,
+    })
+end
+
+---------------------------------------------------------------- HITBOX EXTENDER
+local CombatCfg = ConfigMod and ConfigMod.Combat
+if CombatCfg and not GENV.ZFiatBase then GENV.ZFiatBase = { CombatCfg.Reach, CombatCfg.Radius } end
+
+local function applyHitbox()
+    local b = GENV.ZFiatBase
+    if not (CombatCfg and b and b[1] ~= nil) then return end
+    setField(CombatCfg, "Reach", b[1] + (S.Hitbox and S.HitReach or 0))
+    if b[2] ~= nil then setField(CombatCfg, "Radius", b[2] + (S.Hitbox and S.HitWidth or 0)) end
+end
+local function hitboxReset()
+    local b = GENV.ZFiatBase
+    if CombatCfg and b and b[1] ~= nil then
+        setField(CombatCfg, "Reach", b[1])
+        if b[2] ~= nil then setField(CombatCfg, "Radius", b[2]) end
+    end
+end
+applyHitbox()
+
+---------------------------------------------------------------- PARKOUR (reach, wall run, cooldowns)
+local MvCfg = ConfigMod and ConfigMod.Movement
+local Ledge, Vault, WallRun = MvCfg and MvCfg.Ledge, MvCfg and MvCfg.Vault, MvCfg and MvCfg.WallRun
+GENV.ZFiatPK = GENV.ZFiatPK or {
+    range = Ledge and Ledge.Range, up = Ledge and Ledge.ReachUp, upFall = Ledge and Ledge.ReachUpFalling,
+    early = Vault and Vault.EarlyStart,
+    loss = WallRun and WallRun.SpeedLoss, cost = WallRun and WallRun.ClimbCost, maxT = WallRun and WallRun.MaxTime,
+}
+local PK = GENV.ZFiatPK
+
+local MOVES = {}
+if MvCfg then
+    MOVES = {
+        NoCooldowns = { { MvCfg.Vault, "Cooldown", 0 }, { MvCfg.Ledge, "Cooldown", 0 }, { MvCfg.WallRun, "Cooldown", 0 }, { MvCfg.Slide, "Cooldown", 0 }, { MvCfg.Jump, "Cooldown", 0 } },
+        NoLandLock = { { MvCfg.HardLanding, "Lock", 0 }, { MvCfg.HardLanding, "Height", 1e6 } },
+        LongSlide = { { MvCfg.Slide, "MaxTime", 1e6 }, { MvCfg.Slide, "Friction", 1 } },
+        NoFallRagdoll = { { MvCfg.FallDamage, "RagdollHeight", 1e6 } },
+    }
+end
+GENV.ZFiatMB = GENV.ZFiatMB or {}
+local MB = GENV.ZFiatMB
+for key, list in pairs(MOVES) do
+    MB[key] = MB[key] or {}
+    for i, e in ipairs(list) do
+        if type(e[1]) == "table" and MB[key][i] == nil then MB[key][i] = e[1][e[2]] end
+    end
+end
+
+-- puts every parkour field back to its original value
+local function ParkourRestore()
+    if Ledge then
+        if PK.range ~= nil then setField(Ledge, "Range", PK.range) end
+        if PK.up ~= nil then setField(Ledge, "ReachUp", PK.up) end
+        if PK.upFall ~= nil then setField(Ledge, "ReachUpFalling", PK.upFall) end
+    end
+    if Vault and PK.early ~= nil then setField(Vault, "EarlyStart", PK.early) end
+    if WallRun then
+        if PK.loss ~= nil then setField(WallRun, "SpeedLoss", PK.loss) end
+        if PK.cost ~= nil then setField(WallRun, "ClimbCost", PK.cost) end
+        if PK.maxT ~= nil then setField(WallRun, "MaxTime", PK.maxT) end
+    end
+    for key, list in pairs(MOVES) do
+        for i, e in ipairs(list) do
+            if type(e[1]) == "table" and MB[key] and MB[key][i] ~= nil then setField(e[1], e[2], MB[key][i]) end
+        end
+    end
+end
+
+-- applies only the features that are switched on
+local function ParkourApply()
+    if S.Parkour then
+        if Ledge then
+            if PK.range ~= nil then setField(Ledge, "Range", PK.range + S.ParkourReach) end
+            if PK.up ~= nil then setField(Ledge, "ReachUp", PK.up + S.ClimbUp) end
+            if PK.upFall ~= nil then setField(Ledge, "ReachUpFalling", PK.upFall + S.ClimbUp) end
+        end
+        if Vault and PK.early ~= nil then setField(Vault, "EarlyStart", PK.early + S.ParkourReach * 0.12) end
+    end
+    if WallRun then
+        if S.WallNoLoss then
+            setField(WallRun, "SpeedLoss", 0)
+            setField(WallRun, "ClimbCost", 0)
+        end
+        if S.WallInf then setField(WallRun, "MaxTime", 1e6) end
+    end
+    for key, list in pairs(MOVES) do
+        if S[key] then
+            for _, e in ipairs(list) do
+                if type(e[1]) == "table" then setField(e[1], e[2], e[3]) end
+            end
+        end
+    end
+end
+
+---------------------------------------------------------------- COUNTER (punish / auto grab / dash punish / keep fists)
+local Counter = { started = false, unlisten = {}, conns = {} }
+
+local function CounterStart()
+    if Counter.started then return end
+    local ctl = lp:WaitForChild("PlayerScripts"):WaitForChild("Client"):WaitForChild("Controllers")
+    local Styles = req(SharedF:WaitForChild("Styles"))
+    local Packets = req(SharedF:WaitForChild("Packets"))
+    local Combat = req(ctl:WaitForChild("CombatController"))
+    local Rep = req(ctl:WaitForChild("CharacterReplicationController"))
+    pcall(function() if setthreadidentity then setthreadidentity(8) end end)
+    if not (ConfigMod and ConfigMod.Combat and Styles and Packets and Combat and Rep) then
+        warn("[Zentynal] Counter: game modules not found")
+        return
+    end
+    Counter.started = true
+
+    local C = ConfigMod.Combat
+    local Weave = C.Weave or {}
+    local savedWeave = FState.AntiStun.saved.Weave
+    local SLIP_STUN = (savedWeave and savedWeave.Stun) or Weave.Stun or 0.8
+    local WEAVE_IFRAMES = Weave.Time or 0.34
+    local GRAB = C.Grab or {}
+    local PROT_TAG = ConfigMod.Protection and ConfigMod.Protection.Tag
+    local BASE_REACH = (GENV.ZFiatBase and GENV.ZFiatBase[1]) or C.Reach or 5.6
+
+    local function alive() return H.alive and Counter.started end
+    local function ping()
+        local ok, v = pcall(function() return STA.Network.ServerStatsItem["Data Ping"]:GetValue() end)
+        return (ok and type(v) == "number") and v / 1000 or 0.1
+    end
+    local function myRoot()
+        local c = lp.Character
+        return c and c:FindFirstChild("HumanoidRootPart")
+    end
+    local function myId()
+        local ok, l = pcall(Rep.getLocal)
+        return ok and l and l.id or nil
+    end
+    local function modelOf(id)
+        local ok, m = pcall(Rep.getModel, id)
+        return ok and m or nil
+    end
+    local function posOf(id)
+        local ok, r = pcall(Rep.getRemote, id)
+        if ok and r and r.x then return Vector3.new(r.x, r.y, r.z) end
+        local m = modelOf(id)
+        local hrp = m and m:FindFirstChild("HumanoidRootPart")
+        return hrp and hrp.Position or nil
+    end
+    local function distTo(id)
+        local me, p = myRoot(), posOf(id)
+        if not me or not p then return math.huge end
+        return (Vector3.new(p.X, me.Position.Y, p.Z) - me.Position).Magnitude
+    end
+    local function protected(id)
+        local m = modelOf(id)
+        return PROT_TAG and m and m:HasTag(PROT_TAG) or false
+    end
+    local function state()
+        local ok, s = pcall(Combat.inspect)
+        return (ok and type(s) == "table") and s or {}
+    end
+    local function windowStarts(style, kind, index)
+        local e = Styles.get(style) or Styles.get(Styles.Default)
+        local list = e and e.windows and e.windows[kind]
+        local w = list and (list[index] or list[#list])
+        local spd = math.max((e and e.stats and e.stats.Speed) or 1, 0.2)
+        local out = {}
+        if w then for i = 1, #w, 2 do table.insert(out, w[i] / spd) end end
+        return out
+    end
+    local function myStart(move)
+        local name = state().style or Styles.Default
+        local s = windowStarts(name, move == "Heavy" and "Heavy" or "M1", 1)
+        return s[1] or 0.2
+    end
+    local function hitReach() return BASE_REACH + 1.2 end
+
+    local faceTarget, faceUntil = nil, 0
+    table.insert(Counter.conns, RunService.RenderStepped:Connect(function()
+        if not faceTarget or os.clock() > faceUntil then faceTarget = nil return end
+        local me, p = myRoot(), posOf(faceTarget)
+        if not me or not p then return end
+        local flat = Vector3.new(p.X, me.Position.Y, p.Z)
+        if (flat - me.Position).Magnitude > 0.1 then
+            me.CFrame = CFrame.lookAt(me.Position, flat)
+        end
+    end))
+
+    local function attack(id, move)
+        if not Combat.canAct() or protected(id) then return false end
+        local kind = move == "Heavy" and 2 or 1
+        local wait = state().ready or 0
+        if wait > (C.Buffer or 0.22) then return false end
+        faceTarget, faceUntil = id, os.clock() + math.max(wait, 0) + 0.65
+        local me, p = myRoot(), posOf(id)
+        if me and p then me.CFrame = CFrame.lookAt(me.Position, Vector3.new(p.X, me.Position.Y, p.Z)) end
+        return pcall(Combat.punch, kind)
+    end
+
+    local lastGrab = -math.huge
+    local function grabReady()
+        return Combat.grab ~= nil and os.clock() - lastGrab >= (GRAB.Every or 30)
+    end
+    local function tryGrab(id)
+        if not Combat.canAct() or protected(id) or not select(2, pcall(Combat.ready)) then return false end
+        local me, p = myRoot(), posOf(id)
+        if me and p then me.CFrame = CFrame.lookAt(me.Position, Vector3.new(p.X, me.Position.Y, p.Z)) end
+        pcall(Combat.grab)
+        if Combat.canAct() and select(2, pcall(Combat.ready)) then return false end
+        lastGrab = os.clock()
+        return true
+    end
+
+    local function onWeaved(d)
+        if not S.DashPunish then return end
+        local me = myId()
+        if not me or d.entity == me then return end
+        if distTo(d.entity) > S.DashRange then return end
+        local m = modelOf(d.entity)
+        local hrp = m and m:FindFirstChild("HumanoidRootPart")
+        local p0 = posOf(d.entity)
+        if not hrp or not p0 then return end
+        local cf = hrp.CFrame
+        local dir = d.way == 1 and -cf.RightVector or d.way == 2 and cf.RightVector or -cf.LookVector
+        local flatDir = Vector3.new(dir.X, 0, dir.Z)
+        if flatDir.Magnitude < 0.01 then return end
+        local land = p0 + flatDir.Unit * ((Weave.Speed or 0) * (Weave.Dash or 0))
+        local at = WEAVE_IFRAMES + 0.03 - myStart(S.DashMove) - ping() * 0.5
+        local function go()
+            if not alive() or not S.DashPunish then return end
+            local mr = myRoot()
+            if not mr then return end
+            local flat = Vector3.new(land.X, mr.Position.Y, land.Z)
+            if (flat - mr.Position).Magnitude > hitReach() or distTo(d.entity) > hitReach() + 0.5 then return end
+            attack(d.entity, S.DashMove)
+        end
+        if at <= 0 then go() else task.delay(at, go) end
+    end
+
+    local function onHit(d)
+        local me = myId()
+        if not me then return end
+        if bit32.band(d.flags or 0, 4) == 0 then return end -- not a perfect dodge
+        if not ((S.Punish or S.AutoGrab) and d.target == me and d.attacker ~= me) then return end
+        local t0 = os.clock() - ping() * 0.5
+        local grabBy = t0 + SLIP_STUN - ((GRAB.Window and GRAB.Window[1]) or 0.25)
+        local hitBy = t0 + SLIP_STUN - myStart(S.PunishMove)
+        task.spawn(function()
+            while alive() and os.clock() < math.max(grabBy, hitBy) do
+                local dist = distTo(d.attacker)
+                if S.AutoGrab and grabReady() and os.clock() < grabBy and dist <= S.GrabRange then
+                    if tryGrab(d.attacker) then return end
+                elseif S.Punish and os.clock() < hitBy and dist <= hitReach() and attack(d.attacker, S.PunishMove) then
+                    return
+                end
+                task.wait(0.03)
+            end
+        end)
+    end
+
+    local function listen(pkt, fn)
+        if pkt and type(pkt.listen) == "function" then
+            local ok, un = pcall(pkt.listen, pkt, fn)
+            if ok and type(un) == "function" then table.insert(Counter.unlisten, un) end
+        end
+    end
+    listen(Packets.CombatWeaved, onWeaved)
+    listen(Packets.CombatHit, onHit)
+
+    task.spawn(function()
+        while alive() do
+            task.wait(0.5)
+            if S.AutoFists then
+                local hum = lp.Character and lp.Character:FindFirstChildOfClass("Humanoid")
+                if hum and hum.Health > 0 and not Combat.isFighting() then
+                    pcall(Combat.toggleFists)
+                    task.wait(1)
+                end
+            end
+        end
+    end)
+end
+
+local function CounterStop()
+    Counter.started = false
+    for _, f in ipairs(Counter.unlisten) do pcall(f) end
+    for _, c in ipairs(Counter.conns) do pcall(function() c:Disconnect() end) end
+    Counter.unlisten, Counter.conns = {}, {}
+end
+
+---------------------------------------------------------------- PLAYER ESP
+local Esp = { root = nil, items = {}, tags = {} }
+local PlayerDataMod = req(SharedF:FindFirstChild("PlayerData"))
+
+local function espRoot()
+    if Esp.root and Esp.root.Parent then return Esp.root end
+    local f = Instance.new("Folder")
+    f.Name = "ZentynalFiatESP"
+    f.Parent = (type(gethui) == "function" and gethui()) or game:GetService("CoreGui")
+    Esp.root = f
+    return f
+end
+
+local function clearEsp(plr)
+    local e = Esp.items[plr]
+    if e then
+        pcall(function() e.hl:Destroy() end)
+        pcall(function() e.bb:Destroy() end)
+        Esp.items[plr] = nil
+    end
+end
+
+local function clearAllEsp()
+    for plr in pairs(Esp.items) do clearEsp(plr) end
+    for part, tag in pairs(Esp.tags) do
+        pcall(function() tag:Destroy() end)
+        Esp.tags[part] = nil
+    end
+end
+
+local function espFor(plr, char)
+    local e = Esp.items[plr]
+    if e and e.char == char then return e end
+    clearEsp(plr)
+    local root = espRoot()
+    local hl = Instance.new("Highlight")
+    hl.FillTransparency = 0.75
+    hl.OutlineTransparency = 0
+    hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+    hl.Adornee = char
+    hl.Parent = root
+    local bb = Instance.new("BillboardGui")
+    bb.Size = UDim2.fromOffset(200, 34)
+    bb.StudsOffset = Vector3.new(0, 3.4, 0)
+    bb.AlwaysOnTop = true
+    bb.Adornee = char:FindFirstChild("Head") or char:FindFirstChild("HumanoidRootPart")
+    bb.Parent = root
+    local t = Instance.new("TextLabel")
+    t.BackgroundTransparency = 1
+    t.Size = UDim2.fromScale(1, 1)
+    t.Font = Enum.Font.GothamBold
+    t.TextSize = 12
+    t.TextStrokeTransparency = 0.4
+    t.TextColor3 = Color3.new(1, 1, 1)
+    t.Parent = bb
+    e = { hl = hl, bb = bb, text = t, char = char }
+    Esp.items[plr] = e
+    return e
+end
+
+task.spawn(function()
+    while H.alive do
+        pcall(function()
+            if not S.ESP then
+                if next(Esp.items) then
+                    for plr in pairs(Esp.items) do clearEsp(plr) end
+                end
+                return
+            end
+            local c = lp.Character
+            local me = c and c:FindFirstChild("HumanoidRootPart")
+            for _, plr in ipairs(Players:GetPlayers()) do
+                local char = plr ~= lp and plr.Character
+                local hum = char and char:FindFirstChildOfClass("Humanoid")
+                local hrp = char and char:FindFirstChild("HumanoidRootPart")
+                local dist = (me and hrp) and (hrp.Position - me.Position).Magnitude or math.huge
+                if hum and hum.Health > 0 and hrp and dist <= S.ESPMax then
+                    local e = espFor(plr, char)
+                    local hp = hum.Health / math.max(hum.MaxHealth, 1)
+                    local col = Color3.fromHSV(0.33 * hp, 0.85, 1)
+                    e.hl.FillColor, e.hl.OutlineColor = col, col
+                    e.bb.Enabled = S.ESPInfo
+                    if S.ESPInfo then
+                        local style = PlayerDataMod and select(2, pcall(PlayerDataMod.get, plr, "Style"))
+                        e.text.Text = string.format("%s  %d HP  %dm\n%s", plr.DisplayName, math.floor(hum.Health), math.floor(dist), type(style) == "string" and style or "")
+                        e.text.TextColor3 = col
+                    end
+                else
+                    clearEsp(plr)
+                end
+            end
+            for plr in pairs(Esp.items) do
+                if plr.Parent ~= Players then clearEsp(plr) end
+            end
+        end)
+        task.wait(0.2)
+    end
+end)
+
+---------------------------------------------------------------- VAULT CODE (papers + keypad)
+local VC = ConfigMod and ConfigMod.Vault
+if VC and VC.Papers and VC.Keypad and VC.Digits and VC.Enabled ~= false then
+    task.spawn(function()
+        local VaultPackets = req(SharedF:FindFirstChild("Packets"))
+        local paperSent, vaultTried, keypad = {}, "", nil
+        local function vaultCode()
+            local c = lp:GetAttribute("VaultCode")
+            return type(c) == "string" and c or ""
+        end
+        local function havePaper(n)
+            local bits = lp:GetAttribute("VaultPapers")
+            return type(bits) == "number" and bit32.band(bits, bit32.lshift(1, n - 1)) ~= 0
+        end
+        local function findKeypad()
+            if keypad and keypad.Parent then return keypad end
+            local map = Workspace:FindFirstChild("Map")
+            for _, d in ipairs(map and map:GetDescendants() or {}) do
+                if d.Name == VC.Keypad.Model and d:IsA("Model") then keypad = d return d end
+            end
+        end
+        while H.alive do
+            task.wait(0.25)
+            pcall(function()
+                if not (S.VaultESP or S.VaultAuto) then
+                    for part, tag in pairs(Esp.tags) do
+                        pcall(function() tag:Destroy() end)
+                        Esp.tags[part] = nil
+                    end
+                    return
+                end
+                local c = lp.Character
+                local mr = c and c:FindFirstChild("HumanoidRootPart")
+                local folder = Workspace:FindFirstChild((VC.Papers.Store or "") .. "Papers") or Workspace:FindFirstChild("VaultPapers")
+                local seen = {}
+                for _, part in ipairs(folder and folder:GetChildren() or {}) do
+                    local n = part:GetAttribute("Paper")
+                    if type(n) == "number" and part:IsA("BasePart") then
+                        seen[part] = true
+                        local got = havePaper(n)
+                        local dist = mr and (part.Position - mr.Position).Magnitude or math.huge
+                        local tag = Esp.tags[part]
+                        if S.VaultESP then
+                            if not tag then
+                                tag = Instance.new("BillboardGui")
+                                tag.Size = UDim2.fromOffset(160, 30)
+                                tag.StudsOffset = Vector3.new(0, 2, 0)
+                                tag.AlwaysOnTop = true
+                                tag.Adornee = part
+                                local t = Instance.new("TextLabel")
+                                t.Name = "T"
+                                t.BackgroundTransparency = 1
+                                t.Size = UDim2.fromScale(1, 1)
+                                t.Font = Enum.Font.GothamBold
+                                t.TextSize = 14
+                                t.TextStrokeTransparency = 0.3
+                                t.Parent = tag
+                                tag.Parent = espRoot()
+                                Esp.tags[part] = tag
+                            end
+                            tag.T.Text = string.format("CODE PAPER %d  %dm%s", n, math.floor(dist), got and "  (have)" or "")
+                            tag.T.TextColor3 = got and Color3.fromRGB(150, 150, 150) or Color3.fromRGB(255, 220, 90)
+                        elseif tag then
+                            tag:Destroy()
+                            Esp.tags[part] = nil
+                        end
+                        if S.VaultAuto and VaultPackets and not got and dist <= (VC.Papers.Reach or 10) - 1 and os.clock() - (paperSent[n] or 0) > 2 then
+                            paperSent[n] = os.clock()
+                            pcall(function() VaultPackets.VaultPaper:send({ paper = n }) end)
+                        end
+                    end
+                end
+                for part, tag in pairs(Esp.tags) do
+                    if not seen[part] then
+                        pcall(function() tag:Destroy() end)
+                        Esp.tags[part] = nil
+                    end
+                end
+                local code = vaultCode()
+                if S.VaultAuto and VaultPackets and #code == VC.Digits and not code:find("_", 1, true) and code ~= vaultTried and mr then
+                    local kp = findKeypad()
+                    if kp and (kp:GetPivot().Position - mr.Position).Magnitude <= (VC.Keypad.Reach or 10) - 0.5 then
+                        vaultTried = code
+                        task.spawn(function()
+                            pcall(function() return VaultPackets.VaultTry:call({ code = code }) end)
+                        end)
+                    end
+                end
+            end)
+        end
+    end)
+end
+
 ---------------------------------------------------------------- MOVEMENT
 local function applyMoveValues(m)
     m.WalkSpeed = S.Move_Walk
@@ -1159,6 +1716,7 @@ local function MoveStart()
     local m = Config.Movement
     if not m then return end
 
+    ParkourRestore()
     if not St.saved then
         local function dc(t)
             if type(t) ~= "table" then return t end
@@ -1180,6 +1738,7 @@ local function MoveStart()
     unlock(m)
 
     applyMoveValues(m)
+    ParkourApply()
 end
 
 local function MoveStop()
@@ -1200,12 +1759,23 @@ local function MoveStop()
         end
     end
     restore(m, St.saved)
+    ParkourApply()
 end
 
 local function moveRefresh()
     if not FState.Movement.active then return end
     local ok, C = pcall(require, RS:WaitForChild("Shared"):WaitForChild("Config"))
-    if ok and C and C.Movement then applyMoveValues(C.Movement) end
+    if ok and C and C.Movement then
+        applyMoveValues(C.Movement)
+        ParkourApply()
+    end
+end
+
+-- rebuilds movement values: originals, then movement boost, then parkour tweaks on top
+local function ReapplyMods()
+    ParkourRestore()
+    if FState.Movement.active then moveRefresh() end
+    ParkourApply()
 end
 
 -- ═══ TABS ═══
@@ -1231,6 +1801,12 @@ toggle(Defense, "Auto dodge", "AutoDodge", "Dodges incoming swings and grabs fro
     end
 end)
 slider(Defense, "Dodge radius (studs)", "DodgeRadius", 5, 30, 1, function(v) RAD = v end)
+toggle(Defense, "Dodge punches (M1)", "DodgeM1")
+toggle(Defense, "Dodge heavies", "DodgeHeavy")
+toggle(Defense, "Dodge grabs / tackles", "DodgeGrab")
+toggle(Defense, "Only if attacker faces me", "DodgeFacing")
+dropdown(Defense, "Dodge direction", "DodgeDir", { "Auto", "Smart", "Left", "Right", "Back" })
+slider(Defense, "Timing offset (ms, + = earlier)", "DodgeOffset", -150, 150, 5)
 
 -- Combat: offense / misc
 local Offense = CombatTab:Section("Offense", "Right")
@@ -1290,6 +1866,24 @@ toggle(Misc, "Free trick pass", "FreeTrickPass", "Unlocks tricks/flips without t
     end
 end)
 
+-- Combat: counter (punish / grab / dashes)
+local function startCounter(v) if v then task.spawn(CounterStart) end end
+local CounterSec = CombatTab:Section("Counter", "Right")
+toggle(CounterSec, "Auto punish after perfect dodge", "Punish", "Hits back right after you perfect-dodge. Fists must be out (key 1).", startCounter)
+dropdown(CounterSec, "Punish attack", "PunishMove", { "Heavy", "M1" })
+toggle(CounterSec, "Auto grab after perfect dodge", "AutoGrab", "Grabs first after a perfect dodge. Punish hits while grab is on cooldown or out of range.", startCounter)
+slider(CounterSec, "Grab range (studs)", "GrabRange", 3, 7, 1)
+toggle(CounterSec, "Auto hit wasted dashes", "DashPunish", "Hits enemies who dash and miss you.", startCounter)
+dropdown(CounterSec, "Dash punish attack", "DashMove", { "M1", "Heavy" })
+slider(CounterSec, "Dash punish range (studs)", "DashRange", 5, 14, 1)
+toggle(CounterSec, "Keep fists out", "AutoFists", "Re-equips your fists automatically.", startCounter)
+
+-- Combat: hitbox
+local HitSec = CombatTab:Section("Hitbox", "Left")
+toggle(HitSec, "Hitbox extender", "Hitbox", "Longer and wider punch hitbox.", function() applyHitbox() end)
+slider(HitSec, "Extra reach (studs)", "HitReach", 0, 3, 0.1, function() applyHitbox() end)
+slider(HitSec, "Extra width (studs)", "HitWidth", 0, 2, 0.1, function() applyHitbox() end)
+
 -- Movement
 local Speeds = MoveTab:Section("Movement speeds", "Left")
 slider(Speeds, "Walk speed",     "Move_Walk",    10, 30, 1,    moveRefresh)
@@ -1306,6 +1900,28 @@ toggle(Apply, "Enable movement boost", "MoveBoost", "Applies the speed values on
     if v then task.spawn(MoveStart) else MoveStop() end
 end)
 
+-- Movement: parkour
+local Parkour = MoveTab:Section("Parkour", "Right")
+toggle(Parkour, "Parkour reach", "Parkour", "Press space in the air near a ledge: grabs from farther and higher.", function() ReapplyMods() end)
+slider(Parkour, "Extra reach (studs)", "ParkourReach", 0.5, 100, 0.5, function() ReapplyMods() end)
+slider(Parkour, "Climb height (studs)", "ClimbUp", 0, 100, 0.5, function() ReapplyMods() end)
+toggle(Parkour, "No wall run speed loss", "WallNoLoss", nil, function() ReapplyMods() end)
+toggle(Parkour, "Infinite wall run", "WallInf", "Look up while wall running to climb the wall.", function() ReapplyMods() end)
+toggle(Parkour, "No parkour cooldowns", "NoCooldowns", nil, function() ReapplyMods() end)
+toggle(Parkour, "No hard landing lock", "NoLandLock", nil, function() ReapplyMods() end)
+toggle(Parkour, "Endless slide", "LongSlide", nil, function() ReapplyMods() end)
+toggle(Parkour, "No fall ragdoll", "NoFallRagdoll", nil, function() ReapplyMods() end)
+
+-- Visuals
+local VisTab = Window:AddTab("Visuals", "Visuals")
+local EspSec = VisTab:Section("Player ESP", "Left")
+toggle(EspSec, "Player ESP", "ESP", "Color goes green to red with health.")
+toggle(EspSec, "Show name / HP / distance / style", "ESPInfo")
+slider(EspSec, "Max distance", "ESPMax", 50, 1000, 10)
+local VaultSec = VisTab:Section("Vault code", "Right")
+toggle(VaultSec, "Show code papers", "VaultESP", "Each paper gives one digit of the vault code.")
+toggle(VaultSec, "Auto take papers + enter code", "VaultAuto", "Walk near the papers, then near the bunker keypad.")
+
 -- ═══ UNLOAD ═══
 local cleaned = false
 local function cleanup()
@@ -1320,6 +1936,14 @@ local function cleanup()
     if FState.AntiHitSlow.active then pcall(AntiHitSlowStop) end
     if FState.FastAttack.active then pcall(FastAttackStop) end
     if FState.Movement.active then pcall(MoveStop) end
+    S.Hitbox, S.Parkour, S.WallNoLoss, S.WallInf = false, false, false, false
+    S.NoCooldowns, S.NoLandLock, S.LongSlide, S.NoFallRagdoll = false, false, false, false
+    S.ESP, S.VaultESP, S.VaultAuto = false, false, false
+    pcall(CounterStop)
+    pcall(hitboxReset)
+    pcall(ParkourRestore)
+    pcall(clearAllEsp)
+    if Esp.root then pcall(function() Esp.root:Destroy() end) end
     for _, c in ipairs(H.conns) do pcall(c.Disconnect, c) end
     H.alive = false
 end
@@ -1339,4 +1963,4 @@ if SettingsTab then
     end })
 end
 
-notify("Zentynal", "Fight in a Town loaded - RightShift = menu")
+notify("Zentynal", "Fight in a Town v2 loaded - RightShift = menu")
