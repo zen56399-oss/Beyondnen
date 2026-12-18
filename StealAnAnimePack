@@ -1,0 +1,2186 @@
+-- Zentynal Hub // Steal an Anime Pack | v0.2.0
+-- Logic by PuckAFK; the PuckUI calls are routed into the Zentynal UI by the adapter in createUI().
+-- PuckAFK | Steal an Anime Pack | v0.2.0
+-- Place 133151378618377 | rebuilt on the 2026-12-16 place dumps and the captured Cobalt trace.
+-- Frame-stepped travel, prompt-confirmed stealing, guard-punch recovery, growth-timed opening,
+-- seed-filled treadmill loop, cash upgrades, aura/coach/rebirth handling, PuckUI v3 config panel.
+
+if game.PlaceId ~= 133151378618377 then
+    warn('[PuckAFK Anime Pack] Wrong place: ' .. tostring(game.PlaceId))
+    return
+end
+
+local Players = game:GetService('Players')
+local ReplicatedStorage = game:GetService('ReplicatedStorage')
+local Workspace = game:GetService('Workspace')
+local CollectionService = game:GetService('CollectionService')
+local RunService = game:GetService('RunService')
+local ProximityPromptService = game:GetService('ProximityPromptService')
+local LP = Players.LocalPlayer
+if not LP then return end
+
+local Env = (type(getgenv) == 'function' and getgenv()) or _G
+if type(Env.PuckAFK_StealAnimePack) == 'table' and type(Env.PuckAFK_StealAnimePack.Unload) == 'function' then
+    pcall(Env.PuckAFK_StealAnimePack.Unload)
+end
+
+local VERSION = '0.2.0'
+local ConfigId = 'Steal_Anime_Pack_133151378618377_v1'
+local TRANSFORM_FLAG = 'SAP_TransformToHome'
+
+local State = {
+    Version = VERSION,
+    Alive = true,
+    Status = 'Loading game modules',
+    Mode = 'Idle',
+    ActiveTarget = nil,
+    Trips = 0, Placed = 0, Opened = 0, Claimed = 0, Upgrades = 0, Errors = 0,
+    Lost = 0, TrainingCycles = 0,
+    LastError = '-', LastProgress = os.clock(),
+    FailedTargets = {}, ItemRetry = {}, Calls = {},
+    Connections = {}, Collisions = nil, TravelToken = 0,
+    RunTrips = 0, SuppressUntil = 0,
+    StartedAt = os.clock(),
+}
+Env.PuckAFK_StealAnimePack = State
+
+-- Safety-critical values use fresh flag names (SpeedFloorPercent, AutoRebirth ->
+-- SAP_RebirthEnable) so old v0.1.0 persisted values cannot silently weaken the stage gate.
+local Cfg = {
+    Enabled = false,
+    AutoSteal = true,
+    AutoReturn = true,
+    AutoTrain = true,
+    AutoTapBoost = true,
+    BoostTapDelayMs = 120,
+    AutoPlace = true,
+    AutoOpen = true,
+    AutoEquipBest = true,
+    AutoSell = true,
+    SellMaxRarity = 'Uncommon',
+    AutoIndex = true,
+    AutoDaily = true,
+    AutoFreeGift = true,
+    AutoTreadmillUpgrade = true,
+    AutoBaseUpgrade = true,
+    AutoLuckUpgrade = true,
+    AutoAuras = true,
+    AutoCoaches = false,
+    AutoRebirth = false,
+    Noclip = true,
+    StageMode = 'Highest Safe',
+    SelectedStage = 'Stage1',
+    SpeedFloorPercent = 100,
+    TrainBlockSeconds = 32,
+    TrainEveryTrips = 4,
+    UpgradeCashReservePercent = 10,
+    FarmPause = 0.25,
+    MinimumHealthPercent = 32,
+    Debug = false,
+}
+local FlagRenames = { AutoRebirth = 'SAP_RebirthEnable' }
+local function flagFor(key)
+    return FlagRenames[key] or ('SAP_' .. key)
+end
+
+local Shared = ReplicatedStorage:FindFirstChild('Shared')
+local function requirePath(root, parts)
+    local cursor = root
+    for _, name in ipairs(parts) do
+        cursor = cursor and cursor:FindFirstChild(name)
+    end
+    if not cursor or not cursor:IsA('ModuleScript') then return nil end
+    local ok, result = pcall(require, cursor)
+    return ok and result or nil
+end
+local function shared(path)
+    if not Shared then return nil end
+    return requirePath(Shared, string.split(path, '/'))
+end
+
+local Mod = {}
+local function initModules()
+    Mod.PlayerData = Mod.PlayerData or shared('Modules/DataReceiver/PlayerData')
+    Mod.ServerData = Mod.ServerData or shared('Modules/DataReceiver/ServerData')
+    Mod.Plot = Mod.Plot or shared('Utilities/PlotUtil')
+    Mod.Stage = Mod.Stage or shared('Configs/StageConfig')
+    Mod.Packs = Mod.Packs or shared('Configs/PacksConfig')
+    Mod.Treadmill = Mod.Treadmill or shared('Configs/TreadmillConfig')
+    Mod.Base = Mod.Base or shared('Configs/BaseUpgradeConfig')
+    Mod.Luck = Mod.Luck or shared('Configs/LuckMachineConfig')
+    Mod.Auras = Mod.Auras or shared('Configs/AurasConfig')
+    Mod.Coaches = Mod.Coaches or shared('Configs/CoachConfig')
+    Mod.Rebirth = Mod.Rebirth or shared('Configs/RebirthConfig')
+    Mod.Index = Mod.Index or shared('Configs/IndexConfig')
+    Mod.Speed = Mod.Speed or shared('Configs/SpeedConfig')
+    Mod.Admin = Mod.Admin or shared('Configs/AdminAbuseConfig')
+    return Mod.PlayerData and Mod.ServerData and Mod.Plot and Mod.Stage and Mod.Packs
+end
+
+local lastLogMsg, lastLogAt = nil, 0
+local function log(msg)
+    local text = tostring(msg)
+    local now = os.clock()
+    -- Identical lines inside two seconds are dropped: a failing loop must not flood the console.
+    if text == lastLogMsg and now - lastLogAt < 2.0 then return end
+    lastLogMsg, lastLogAt = text, now
+    if Cfg.Debug then print(('[PuckAFK Anime Pack v%s] %s'):format(VERSION, text)) end
+end
+local function status(msg)
+    State.Status = tostring(msg)
+    log(msg)
+end
+local function fail(where, reason)
+    State.Errors = State.Errors + 1
+    State.LastError = tostring(where) .. ': ' .. tostring(reason)
+    log('ERROR ' .. State.LastError)
+end
+local function sleep(seconds)
+    local stop = os.clock() + (seconds or 0)
+    repeat
+        if not State.Alive then return false end
+        task.wait(math.min(0.20, math.max(0.03, stop - os.clock())))
+    until os.clock() >= stop
+    return State.Alive
+end
+local function nowUnix()
+    return DateTime.now().UnixTimestamp
+end
+
+local function playerValue(key)
+    if not Mod.PlayerData then return nil end
+    local ok, v = pcall(Mod.PlayerData.Get, key)
+    return ok and v or nil
+end
+local function serverValue(key)
+    if not Mod.ServerData then return nil end
+    local ok, v = pcall(Mod.ServerData.Get, key)
+    return ok and v or nil
+end
+local function num(value)
+    local n = tonumber(value)
+    if n and n == n and n > -math.huge and n < math.huge then return n end
+    return 0
+end
+local function cash() return num(playerValue('Cash')) end
+local function speed() return num(playerValue('Speed')) end
+local function attr(name)
+    local ok, v = pcall(function() return LP:GetAttribute(name) end)
+    return ok and v or nil
+end
+local function playerLevel(key)
+    local v = playerValue(key)
+    if v == nil then v = attr(key) end
+    return v
+end
+
+local function rootAndHumanoid()
+    local char = LP.Character
+    if not char then return nil, nil end
+    local root = char:FindFirstChild('HumanoidRootPart')
+    local hum = char:FindFirstChildOfClass('Humanoid')
+    if root and hum and root:IsA('BasePart') and hum.Health > 0 then return root, hum end
+    return nil, nil
+end
+local function healthPercent()
+    local _, hum = rootAndHumanoid()
+    if not hum then return 0 end
+    return 100 * hum.Health / math.max(1, hum.MaxHealth)
+end
+
+local function ownedPlot()
+    if not Mod.Plot then return nil, nil end
+    local ok, plot = pcall(Mod.Plot.GetPlotByUserId, LP.UserId)
+    if not ok or type(plot) ~= 'table' then return nil, nil end
+    local plots = Workspace:FindFirstChild('Plots')
+    local slot = plots and plots:FindFirstChild(tostring(plot.Name))
+    return plot, slot
+end
+local function plotModel()
+    local _, slot = ownedPlot()
+    return slot and slot:FindFirstChild('PlotModel') or nil, slot
+end
+local function animeArea()
+    local pm = plotModel()
+    local area = pm and pm:FindFirstChild('AnimeArea')
+    return (area and area:IsA('BasePart') and area) or nil
+end
+
+local function carried()
+    local stealing = serverValue('Stealing')
+    if type(stealing) ~= 'table' then return nil end
+    local value = stealing[tostring(LP.UserId)] or stealing[LP.UserId]
+    if type(value) == 'table' then return value end
+    return nil
+end
+local function packsData()
+    local inv = playerValue('Inventory')
+    local packs = type(inv) == 'table' and inv.Packs or nil
+    return type(packs) == 'table' and packs or {}
+end
+local function bagPacks()
+    local b = packsData().Backpack
+    return type(b) == 'table' and b or {}
+end
+local function placedPacks()
+    local p = packsData().Placed
+    return type(p) == 'table' and p or {}
+end
+local function countTable(t)
+    local n = 0
+    for _ in pairs(t) do n = n + 1 end
+    return n
+end
+local function maxOnPlot()
+    local p = Mod.Packs and Mod.Packs.Placement
+    local baseCap = num(p and p.MaxEquippedOnPlot) > 0 and num(p.MaxEquippedOnPlot) or 8
+    if Mod.Base and type(Mod.Base.GetUnitCapacity) == 'function' then
+        local level = playerValue('BaseUpgradeLevel') or attr('BaseUpgradeLevel') or 0
+        local ok, cap = pcall(Mod.Base.GetUnitCapacity, baseCap, level)
+        if ok and num(cap) > 0 then return num(cap) end
+    end
+    return baseCap
+end
+local function recordGrowthEnds(record)
+    local place = type(record.Placement) == 'table' and record.Placement or {}
+    return num(record.GrowthEndsAt or place.GrowthEndsAt or place.EndsAt)
+end
+local function isCharacterRecord(record)
+    if Mod.Packs and type(Mod.Packs.IsCharacter) == 'function' then
+        local ok, res = pcall(Mod.Packs.IsCharacter, record)
+        if ok then return res == true end
+    end
+    return record.Kind == 'Character' or record.OpenedAt ~= nil
+        or (type(record.Placement) == 'table' and record.Placement.OpenedAt ~= nil)
+end
+local function training()
+    local name = (Mod.Treadmill and Mod.Treadmill.Training
+        and Mod.Treadmill.Training.PlayerAttributeName) or 'TrainingOnTreadmill'
+    local v = attr(name)
+    return v ~= nil and v ~= false
+end
+local function trainingName() return Mod.Treadmill and Mod.Treadmill.Training or {} end
+
+-- Remotes --------------------------------------------------------------------
+local function remote(ns, name)
+    local root = ReplicatedStorage:FindFirstChild('Remotes')
+    local folder = root and root:FindFirstChild(ns)
+    return folder and folder:FindFirstChild(name) or nil
+end
+local function readyCall(key, cooldown)
+    local now = os.clock()
+    local last = State.Calls[key]
+    if last and now - last < (cooldown or 0.4) then return false end
+    State.Calls[key] = now
+    return true
+end
+local function invoke(ns, name, key, cooldown, ...)
+    if not readyCall(key or (ns .. '.' .. name), cooldown) then return nil end
+    local r = remote(ns, name)
+    if not r or not r:IsA('RemoteFunction') then return nil end
+    local args = table.pack(...)
+    local ok, res = pcall(function() return r:InvokeServer(table.unpack(args, 1, args.n)) end)
+    if not ok then fail(ns .. '.' .. name, res) return nil end
+    return res
+end
+local function fire(ns, name, key, cooldown, ...)
+    if not readyCall(key or (ns .. '.' .. name), cooldown) then return false end
+    local r = remote(ns, name)
+    if not r or not r:IsA('RemoteEvent') then return false end
+    local args = table.pack(...)
+    local ok, err = pcall(function() r:FireServer(table.unpack(args, 1, args.n)) end)
+    if not ok then fail(ns .. '.' .. name, err) return false end
+    return true
+end
+local function accepted(result)
+    return result == true or (type(result) == 'table' and result.Success == true)
+end
+local function reasonOf(result)
+    return type(result) == 'table' and tostring(result.Reason or result.Error or result.Message or '') or ''
+end
+
+-- Movement -------------------------------------------------------------------
+local function restoreCollision()
+    local saved = State.Collisions
+    if not saved then return end
+    for part, previous in pairs(saved) do
+        if part and part.Parent then pcall(function() part.CanCollide = previous end) end
+    end
+    State.Collisions = nil
+end
+local function setNoClip(enabled)
+    if not enabled then restoreCollision() return end
+    local char = LP.Character
+    if not char then return end
+    State.Collisions = State.Collisions or {}
+    for _, part in ipairs(char:GetDescendants()) do
+        if part:IsA('BasePart') and State.Collisions[part] == nil then
+            State.Collisions[part] = part.CanCollide
+        end
+        if part:IsA('BasePart') then pcall(function() part.CanCollide = false end) end
+    end
+end
+local function cancelMovement()
+    State.TravelToken = (State.TravelToken or 0) + 1
+    restoreCollision()
+    if State.Mode == 'Travel' then State.Mode = 'Idle' end
+end
+
+-- Frame-stepped homing toward destination. opts:
+--   arrive     radius from destination (Vector3) at which travel succeeds
+--   yOffset    height added to destination for the root target (defaults to 55% of arrive, capped 2.6)
+--   abort      predicate; travel stops with (false, 'aborted') when it turns true
+--   minHealth  abort if health percent drops below this while moving
+-- Returns ok, reason ('arrived' | 'aborted' | 'timeout' | 'disabled' | 'nochar' | 'stuck')
+local treadmillSeat
+local treadmillSeatPos
+-- Corridor/border layout: plots sit west of the divider wall at x≈1209; the stage corridor runs
+-- along x at a fixed z through the doorway in that wall. Crossing the wall elsewhere teleports
+-- the player back, so inter-region travel passes through the door point.
+local BASE_WALL_X = 1209
+local function corridorInfo()
+    local game = Workspace:FindFirstChild('Game')
+    local packs = game and game:FindFirstChild('Packs')
+    if packs then
+        for _, st in ipairs(packs:GetChildren()) do
+            local area = st:FindFirstChild('Area')
+            if area and area:IsA('BasePart') then
+                return area.Position.Z, area.Position.Y + area.Size.Y * 0.5
+            end
+        end
+    end
+    return -365, 68
+end
+local function routePoints(startPos, destination)
+    local startBase = startPos.X < BASE_WALL_X
+    local destBase = destination.X < BASE_WALL_X
+    if startBase == destBase then return { destination } end
+    local zc, yc = corridorInfo()
+    local inner = Vector3.new(1180, yc + 3, zc)
+    local outer = Vector3.new(1242, yc + 3, zc)
+    if startBase then
+        local strip = Vector3.new(1180, startPos.Y, startPos.Z)
+        return { strip, inner, outer, destination }
+    end
+    local destStrip = Vector3.new(1180, yc + 3, destination.Z)
+    return { outer, inner, destStrip, destination }
+end
+-- The game's real walk speed, reproduced from its own modules the way SpeedController computes it:
+-- Speed stat -> SpeedConfig.ToWalkSpeed curve (clamped 16..340), SlowMode cap, then the carry-weight
+-- multiplier from AdminAbuseConfig for heavy packs. No standalone speed number is invented here.
+local function realWalkSpeed()
+    local cfg = Mod.Speed or shared('Configs/SpeedConfig')
+    if cfg and not Mod.Speed then Mod.Speed = cfg end
+    local admin = Mod.Admin or shared('Configs/AdminAbuseConfig')
+    if admin and not Mod.Admin then Mod.Admin = admin end
+    local slowName = (cfg and cfg.SlowModeDataName) or 'SlowMode'
+    local slow = playerValue(slowName) == true
+    local ws
+    if cfg and type(cfg.ToWalkSpeed) == 'function' then
+        local ok, result = pcall(cfg.ToWalkSpeed, speed(), slow)
+        if ok then ws = num(result) end
+    end
+    if not ws or ws <= 0 then ws = 16 end
+    local steal = serverValue('Stealing')
+    local me = type(steal) == 'table' and (steal[tostring(LP.UserId)] or steal[LP.UserId]) or nil
+    if type(me) == 'table' and me.Heavy and admin and type(admin.GetCarrySpeedMultiplier) == 'function' then
+        local ok, mult = pcall(admin.GetCarrySpeedMultiplier, num(me.Weight))
+        if ok and num(mult) > 0 and num(mult) < 1 then
+            local floor = num(admin.Rocket and admin.Rocket.CarrySpeed and admin.Rocket.CarrySpeed.MinimumWalkSpeed)
+            if floor <= 0 then floor = 8 end
+            ws = math.max(ws * num(mult), floor)
+        end
+    end
+    return ws
+end
+local function travelLeg(destination, opts)
+    opts = opts or {}
+    local root, hum = rootAndHumanoid()
+    if not (root and hum) then return false, 'nochar' end
+    restoreCollision()
+    local arrive = math.max(0.8, num(opts.arrive) > 0 and num(opts.arrive) or 2.4)
+    local yOffset = opts.yOffset
+    if yOffset == nil then yOffset = math.min(2.6, arrive * 0.55) end
+    local token = State.TravelToken
+    local function flatDist(p)
+        local dx, dz = p.X - destination.X, p.Z - destination.Z
+        return math.sqrt(dx * dx + dz * dz)
+    end
+    local function reached(p)
+        if flatDist(p) > arrive then return false end
+        return math.abs(p.Y - destination.Y) <= math.max(6, yOffset + 5)
+    end
+    local startPos = root.Position
+    local expected = math.max(16, realWalkSpeed())
+    local deadline = os.clock() + math.clamp(flatDist(startPos) / expected * 3.0 + 8, 12, 180)
+    local ok, why = false, 'timeout'
+    local lastPos = startPos
+    local lastProgressAt = os.clock()
+    local lastMoveTo = 0
+    local lastHop = 0
+    local lastSide = 0
+    local sideSign = 1
+    while State.Alive and Cfg.Enabled and os.clock() < deadline do
+        if State.TravelToken ~= token then why = 'aborted' break end
+        root, hum = rootAndHumanoid()
+        if not (root and hum) then why = 'nochar' break end
+        if hum.Health <= 0 then why = 'nochar' break end
+        if opts.abort and opts.abort() then why = 'aborted' break end
+        local minHealth = tonumber(opts.minHealth)
+        if minHealth and healthPercent() < minHealth then why = 'lowhealth' break end
+        -- Never walk seated: a leftover training session pins the humanoid to the treadmill seat.
+        if hum.Sit or hum.PlatformStand then
+            pcall(function() hum.Sit = false; hum.PlatformStand = false end)
+        end
+        if training() then fire('Treadmill', 'ExitRequest', 'Train.Exit', 0.5) end
+        local pos = root.Position
+        if reached(pos) then
+            ok = true why = 'arrived' break
+        end
+        local now = os.clock()
+        local moveTarget = Vector3.new(destination.X, destination.Y + 0.5, destination.Z)
+        local flat = Vector3.new(destination.X - pos.X, 0, destination.Z - pos.Z)
+        local flatLen = flat.Magnitude
+        local dir = flatLen > 0.05 and flat / flatLen or Vector3.zero
+        -- Re-assert the game-computed WalkSpeed every frame: treadmill/base Speed stats and the
+        -- carry-weight penalty flow through SpeedConfig/AdminAbuseConfig exactly like normal play.
+        local real = realWalkSpeed()
+        if math.abs((hum.WalkSpeed or 0) - real) > 0.05 then
+            pcall(function() hum.WalkSpeed = real end)
+        end
+        if now - lastMoveTo >= 0.10 then
+            lastMoveTo = now
+            -- MoveTo (not Move) so the default ControlModule cannot cancel movement between frames.
+            if lastSide > 0 and now - lastSide < 0.35 then
+                local perp = Vector3.new(-dir.Z, 0, dir.X) * (sideSign * 14)
+                pcall(function() hum:MoveTo(pos + perp) end)
+            elseif flatLen > 0.05 then
+                pcall(function() hum:MoveTo(moveTarget) end)
+            end
+        end
+        if (pos - lastPos).Magnitude > 0.35 then
+            lastPos = pos
+            lastProgressAt = now
+        elseif now - lastProgressAt > 2.2 then
+            if now - lastHop > 1.1 then
+                lastHop = now
+                pcall(function() hum.Jump = true end)
+            end
+            if now - lastProgressAt > 4.5 and (lastSide == 0 or now - lastSide > 1.6) then
+                sideSign = -sideSign
+                lastSide = now
+            end
+            if now - lastProgressAt > 11 then why = 'stuck' break end
+        end
+        RunService.Heartbeat:Wait()
+    end
+    local r2, h2 = rootAndHumanoid()
+    if r2 and h2 then
+        pcall(function() h2:Move(Vector3.zero, false) end)
+        pcall(function() h2:MoveTo(r2.Position) end)
+    elseif h2 then
+        pcall(function() h2:Move(Vector3.zero, false) end)
+    end
+    if r2 then
+        local v = r2.AssemblyLinearVelocity
+        pcall(function() r2.AssemblyLinearVelocity = Vector3.new(0, v.Y, 0) end)
+    end
+    if not State.Alive then why = 'disabled'
+    elseif not Cfg.Enabled and not ok then why = 'disabled' end
+    return ok, why
+end
+local function travel(destination, label, opts)
+    opts = opts or {}
+    if typeof(destination) ~= 'Vector3' then return false, 'badtarget' end
+    local root = rootAndHumanoid()
+    if not root then return false, 'nochar' end
+    local points = routePoints(root.Position, destination)
+    State.TravelToken = (State.TravelToken or 0) + 1
+    State.Mode = 'Travel'
+    State.ActiveTarget = label or 'Target'
+    status('Travelling: ' .. State.ActiveTarget)
+    log(('WalkSpeed %.1f (Speed stat %s)'):format(realWalkSpeed(), tostring(speed())))
+    local arrived = false
+    local why = 'arrived'
+    for i, point in ipairs(points) do
+        local last = i == #points
+        local legOpts = last and opts or {
+            arrive = 3.0,
+            yOffset = 0.25,
+            abort = opts.abort,
+            minHealth = opts.minHealth,
+        }
+        local ok, reason = travelLeg(point, legOpts)
+        if not ok then arrived = false why = reason break end
+        arrived = true why = 'arrived'
+        if not last then
+            local r = rootAndHumanoid()
+            if not r or (r.Position - point).Magnitude > 8 then
+                arrived = false why = 'timeout' break
+            end
+        end
+    end
+    if arrived and #points > 1 then
+        -- Final leg already confirmed arrival; nothing else to do.
+    end
+    restoreCollision()
+    if State.Mode == 'Travel' then State.Mode = 'Idle' end
+    State.ActiveTarget = nil
+    return arrived, why
+end
+
+-- Steal targets --------------------------------------------------------------
+local function stageList()
+    local list = {}
+    local stages = Mod.Stage and Mod.Stage.Stages
+    if type(stages) == 'table' then
+        for name, data in pairs(stages) do
+            if type(name) == 'string' and type(data) == 'table' and data.RuntimeEnabled ~= false then
+                local n = tonumber(string.match(name, '^Stage(%d+)$'))
+                if n then list[#list + 1] = { Name = name, Data = data, Index = n } end
+            end
+        end
+    end
+    if #list == 0 then
+        for n = 1, 15 do
+            local name = 'Stage' .. n
+            local ok, data = pcall(function() return Mod.Stage and Mod.Stage.Get and Mod.Stage.Get(name) end)
+            if ok and type(data) == 'table' then
+                list[#list + 1] = { Name = name, Data = data, Index = n }
+            end
+        end
+    end
+    table.sort(list, function(a, b) return a.Index < b.Index end)
+    return list
+end
+local function stageInfo(stageName)
+    local data
+    if Mod.Stage and type(Mod.Stage.Get) == 'function' then
+        local ok, res = pcall(Mod.Stage.Get, stageName)
+        if ok then data = res end
+    end
+    if type(data) ~= 'table' and Mod.Stage and type(Mod.Stage.Stages) == 'table' then
+        data = Mod.Stage.Stages[stageName]
+    end
+    return data
+end
+local function stageRecommendation(stageName)
+    local data = stageInfo(stageName)
+    if type(data) ~= 'table' or data.RuntimeEnabled == false then return math.huge end
+    local rec = tonumber(data.RecommendedSpeed)
+    if not rec or rec <= 0 then return math.huge end
+    return rec
+end
+local function isAllowedStage(stageName)
+    if Cfg.StageMode == 'Selected Stage' and stageName ~= Cfg.SelectedStage then return false end
+    local rec = stageRecommendation(stageName)
+    if rec == math.huge then return false end
+    local floor = math.clamp(num(Cfg.SpeedFloorPercent), 10, 200) / 100
+    return speed() >= rec * floor
+end
+
+local function promptWorldPos(prompt)
+    local parent = prompt and prompt.Parent
+    if parent and parent:IsA('Attachment') then return parent.WorldPosition end
+    if parent and parent:IsA('BasePart') then return parent.Position end
+    local ancestor = prompt
+    for _ = 1, 4 do
+        ancestor = ancestor and ancestor.Parent
+        if ancestor and ancestor:IsA('BasePart') then return ancestor.Position end
+    end
+    return nil
+end
+local function findStealPrompt(model)
+    local direct = model:FindFirstChild('StealPrompt', true)
+    if direct and direct:IsA('ProximityPrompt') then return direct end
+    for _, d in ipairs(model:GetDescendants()) do
+        if d:IsA('ProximityPrompt') then return d end
+    end
+    return nil
+end
+local function packModels()
+    local models, seen = {}, {}
+    local tag = (Mod.Packs and Mod.Packs.SpawnedPackTag) or 'SpawnedPack'
+    local okTag, tagged = pcall(function() return CollectionService:GetTagged(tag) end)
+    if okTag and type(tagged) == 'table' then
+        for _, m in ipairs(tagged) do
+            if m:IsA('Model') and not seen[m] then seen[m] = true models[#models + 1] = m end
+        end
+    end
+    -- Folder fallback in case a spawn predates the tag replication.
+    local gameFolder = Workspace:FindFirstChild('Game')
+    local packsFolder = gameFolder and gameFolder:FindFirstChild('Packs')
+    if packsFolder then
+        for _, stageFolder in ipairs(packsFolder:GetChildren()) do
+            local spawned = stageFolder:FindFirstChild('SpawnedPacks')
+            if spawned then
+                for _, m in ipairs(spawned:GetChildren()) do
+                    if m:IsA('Model') and not seen[m] then seen[m] = true models[#models + 1] = m end
+                end
+            end
+        end
+    end
+    return models
+end
+local function stageNameOf(model)
+    local gameFolder = Workspace:FindFirstChild('Game')
+    local packsFolder = gameFolder and gameFolder:FindFirstChild('Packs')
+    local cursor = model.Parent
+    while cursor and cursor ~= packsFolder do
+        if cursor.Parent == packsFolder then
+            local n = tonumber(string.match(cursor.Name, '^Stage(%d+)$'))
+            return cursor.Name, n or 99
+        end
+        cursor = cursor.Parent
+    end
+    return '', 99
+end
+local function targetList()
+    local root = rootAndHumanoid()
+    local out = {}
+    if not root then return out end
+    local now = os.clock()
+    for _, model in ipairs(packModels()) do
+        if model.Parent then
+            local stageName, stageIndex = stageNameOf(model)
+            if stageIndex < 99 and isAllowedStage(stageName) then
+                local prompt = findStealPrompt(model)
+                local pos = prompt and (promptWorldPos(prompt) or model:GetPivot().Position)
+                local key = tostring(model:GetAttribute('PackId') or model:GetFullName())
+                if prompt and pos and prompt.Enabled ~= false and (State.FailedTargets[key] or 0) < now then
+                    local dist = (root.Position - pos).Magnitude
+                    local rarity = num(model:GetAttribute('Rarity'))
+                    out[#out + 1] = {
+                        Model = model, Prompt = prompt, Position = pos, Stage = stageName,
+                        StageIndex = stageIndex, Key = key, Distance = dist,
+                        Rarity = rarity, MaxDist = num(prompt.MaxActivationDistance),
+                    }
+                end
+            end
+        end
+    end
+    if Cfg.StageMode == 'Nearest' then
+        table.sort(out, function(a, b) return a.Distance < b.Distance end)
+    else
+        table.sort(out, function(a, b)
+            if a.StageIndex ~= b.StageIndex then return a.StageIndex > b.StageIndex end
+            return a.Distance < b.Distance
+        end)
+    end
+    return out
+end
+
+-- Steal ----------------------------------------------------------------------
+local function waitForCarry(timeout)
+    local stop = os.clock() + timeout
+    repeat
+        if carried() then return true end
+        task.wait(0.05)
+    until os.clock() >= stop or not State.Alive
+    return carried() ~= nil
+end
+local function triggerPrompt(prompt)
+    if not prompt or not prompt.Parent or prompt.Enabled == false then return false end
+    local hold = tonumber(prompt.HoldDuration) or 0
+    local firePrompt = fireproximityprompt
+    if type(firePrompt) == 'function' then
+        pcall(function() fireproximityprompt(prompt, hold) end)
+        if waitForCarry(0.75) then return true end
+    end
+    pcall(function() prompt:InputHoldBegin() end)
+    local stop = os.clock() + math.clamp(hold + 0.25, 0.20, 3.0)
+    while State.Alive and os.clock() < stop do task.wait(0.05) end
+    pcall(function() prompt:InputHoldEnd() end)
+    return waitForCarry(1.6)
+end
+local function homePoint()
+    local area = animeArea()
+    if area then return area.Position + area.CFrame.UpVector * (area.Size.Y * 0.5) end
+    local pm = plotModel()
+    local spawn = pm and pm:FindFirstChild('SpawnPoint')
+    if spawn and spawn:IsA('BasePart') then return spawn.Position end
+    return nil
+end
+local function resetHumanoidState(hum)
+    if not hum then return end
+    pcall(function() hum.Sit = false; hum.PlatformStand = false; hum.Jump = false end)
+    pcall(function() hum:ChangeState(Enum.HumanoidStateType.Running) end)
+end
+-- The machine's interaction radius is 24 studs; parking inside it keeps the entrance disarmed.
+-- Retreat well outside it, clamped into our AnimeArea so the point is legal ground.
+local TREADMILL_CLEAR_STUDS = 34
+local function treadmillRetreatPoint(seat)
+    seat = seat or treadmillSeat()
+    local area = animeArea()
+    if not seat then return homePoint() end
+    local raw = seat.CFrame.LookVector
+    local dir = Vector3.new(raw.X, 0, raw.Z)
+    if dir.Magnitude < 0.05 then dir = Vector3.new(1, 0, 0) end
+    dir = dir.Unit
+    local groundY = area and (area.Position.Y + area.Size.Y * 0.5 + 0.6) or nil
+    local function inside(p)
+        if not area then return true end
+        local l = area.CFrame:PointToObjectSpace(p)
+        return math.abs(l.X) <= area.Size.X * 0.5 - 3 and math.abs(l.Z) <= area.Size.Z * 0.5 - 3
+    end
+    local best
+    for _, sign in ipairs({ 1, -1 }) do
+        local p = seat.Position + dir * (TREADMILL_CLEAR_STUDS * sign)
+        if groundY then p = Vector3.new(p.X, groundY, p.Z) end
+        if inside(p) then
+            if not best or (p - seat.Position).Magnitude > (best - seat.Position).Magnitude then best = p end
+        end
+    end
+    if best then return best end
+    local home = homePoint()
+    if home and (home - seat.Position).Magnitude >= 20 then return home end
+    local p = seat.Position - dir * TREADMILL_CLEAR_STUDS
+    if groundY then p = Vector3.new(p.X, groundY, p.Z) end
+    return p
+end
+treadmillSeatPos = function()
+    if type(treadmillSeat) ~= 'function' then return nil end
+    local ok, seat = pcall(treadmillSeat)
+    if ok and seat then return seat.Position end
+    return nil
+end
+local function leaveTreadmill()
+    local seat = treadmillSeat()
+    local wasTraining = training()
+    local root, hum = rootAndHumanoid()
+    resetHumanoidState(hum)
+    if wasTraining then
+        fire('Treadmill', 'ExitRequest', 'Train.Exit', 1.0)
+    end
+    if wasTraining then
+        local deadline = os.clock() + 3.0
+        repeat
+            if not training() then break end
+            if not sleep(0.15) then return false end
+        until os.clock() >= deadline
+    end
+    -- Let the server's jump-off exit finish before touching the root.
+    sleep(0.45)
+    local rootNow, humNow = rootAndHumanoid()
+    local retreat = treadmillRetreatPoint(seat)
+    if rootNow and retreat then
+        resetHumanoidState(humNow)
+        rootNow.CFrame = CFrame.new(retreat)
+        pcall(function() rootNow.AssemblyLinearVelocity = Vector3.zero end)
+        sleep(0.4)
+    end
+    return not training()
+end
+local function nearHome(target, radius)
+    local root = rootAndHumanoid()
+    if not root then return false end
+    local pos = root.Position
+    local area = animeArea()
+    if area then
+        local l = area.CFrame:PointToObjectSpace(pos)
+        if math.abs(l.X) <= area.Size.X * 0.5 + 2 and math.abs(l.Z) <= area.Size.Z * 0.5 + 2 then
+            return true
+        end
+    end
+    -- The server clears the carry as soon as the root passes the base wall / doorway, before the plot centre.
+    if pos.X <= 1245 and pos.X >= 900 and pos.Z >= -545 and pos.Z <= -185 then return true end
+    return target ~= nil and (pos - target).Magnitude <= (radius or 12)
+end
+local function returnHome(abortOnLoss)
+    local target = homePoint()
+    if not target then status('My base not resolved') return false, 'nobase' end
+    if training() then leaveTreadmill() end
+    local opts = { arrive = 3.5, yOffset = 0.5, minHealth = math.min(num(Cfg.MinimumHealthPercent), 15) }
+    if abortOnLoss then
+        -- The server clears Stealing as soon as the root enters the plot, before travel reaches the centre.
+        -- Only call it a loss when the carry vanished away from home.
+        opts.abort = function() return carried() == nil and not nearHome(target) end
+    end
+    for attempt = 1, 3 do
+        local ok, why = travel(target, 'My base', opts)
+        if ok then return true, 'arrived' end
+        if why == 'aborted' then
+            if carried() == nil then
+                if nearHome(target) then return true, 'arrived' end
+                return false, 'lost'
+            end
+            return false, 'aborted'
+        end
+        if why == 'disabled' or why == 'nochar' then return false, why end
+        if carried() == nil then
+            if nearHome(target) then return true, 'arrived' end
+            return false, 'lost'
+        end
+    end
+    return false, 'timeout'
+end
+local function finishDelivery()
+    if not carried() then return true end
+    local target = homePoint()
+    local root = rootAndHumanoid()
+    if target and root and (root.Position - target).Magnitude > 6 then
+        travel(target, 'Claim point', { arrive = 4.0, yOffset = 1.0, abort = function() return carried() == nil end })
+    end
+    -- Travel arriving is not delivery: the server clears Stealing a beat after the root reaches the plot.
+    local stop = os.clock() + 5.0
+    local lastNudge = 0
+    repeat
+        if not carried() then return true end
+        if target and os.clock() - lastNudge > 0.8 then
+            lastNudge = os.clock()
+            local r = rootAndHumanoid()
+            if r then
+                r.CFrame = CFrame.new(target + Vector3.new(0, 0.9, 0))
+                pcall(function() r.AssemblyLinearVelocity = Vector3.zero end)
+            end
+        end
+        task.wait(0.1)
+    until os.clock() >= stop or not State.Alive
+    return carried() == nil
+end
+local function stealOne()
+    if carried() then return false, 'carrying' end
+    local options = targetList()
+    local best = options[1]
+    if not best then return false, 'none' end
+    if healthPercent() < num(Cfg.MinimumHealthPercent) then
+        status('Low HP; recovering before next steal')
+        return false, 'lowhealth'
+    end
+    if training() then leaveTreadmill() end
+    local arrive = math.clamp(math.min(best.MaxDist > 0 and best.MaxDist or 10, 10) - 1.0, 1.8, 6.0)
+    local ok, why = travel(best.Position, 'Pack in ' .. best.Stage, { arrive = arrive })
+    if not ok then
+        State.FailedTargets[best.Key] = os.clock() + 8
+        return false, why
+    end
+    -- Re-read prompt after travel: the pack may have despawned or the prompt been reparented.
+    local model, prompt = best.Model, best.Prompt
+    if not model.Parent then State.FailedTargets[best.Key] = os.clock() + 4 return false, 'gone' end
+    if not prompt or not prompt.Parent then
+        prompt = findStealPrompt(model)
+        best.Prompt = prompt
+    end
+    if not prompt or prompt.Enabled == false then
+        State.FailedTargets[best.Key] = os.clock() + 4
+        return false, 'prompt'
+    end
+    local pos = promptWorldPos(prompt) or best.Position
+    local root = rootAndHumanoid()
+    if root and pos then
+        local maxDist = tonumber(prompt.MaxActivationDistance) or best.MaxDist
+        if maxDist and maxDist > 0 and (root.Position - pos).Magnitude > maxDist - 0.3 then
+            travel(pos, 'Prompt reach', { arrive = math.clamp(maxDist - 1.0, 1.5, 6.0) })
+        end
+    end
+    State.Mode = 'Steal'
+    status('Stealing pack at ' .. best.Stage)
+    if not triggerPrompt(prompt) then
+        State.FailedTargets[best.Key] = os.clock() + 6
+        State.Mode = 'Idle'
+        return false, 'not-acknowledged'
+    end
+    State.LastProgress = os.clock()
+    local carriedData = carried()
+    local packName = carriedData and tostring(carriedData.PackName or carriedData.Rarity or 'pack') or 'pack'
+    status('Carrying ' .. packName .. ' - returning home')
+    if training() then leaveTreadmill() end
+    local homeOk, homeWhy = returnHome(true)
+    if not homeOk then
+        State.Lost = State.Lost + 1
+        State.FailedTargets[best.Key] = os.clock() + 10
+        State.Mode = 'Idle'
+        if homeWhy == 'lost' or carried() == nil then
+            status('Pack lost on the way home (guard)')
+            State.LastProgress = os.clock()
+            return false, 'lost'
+        end
+        return false, homeWhy
+    end
+    if not finishDelivery() then
+        State.Lost = State.Lost + 1
+        State.Mode = 'Idle'
+        status('Carry did not clear at base')
+        return false, 'stuck-carry'
+    end
+    State.Trips = State.Trips + 1
+    State.RunTrips = State.RunTrips + 1
+    State.LastProgress = os.clock()
+    State.Mode = 'Idle'
+    status('Delivered ' .. packName .. ' (' .. State.Trips .. ' trips)')
+    return true, 'delivered'
+end
+
+-- Placement -----------------------------------------------------------------
+local function placementPositions(area)
+    local pts = {}
+    local minDist = 4
+    local wx = math.max(3, area.Size.X * 0.5 - 5)
+    local wz = math.max(3, area.Size.Z * 0.5 - 5)
+    local stepX = math.min(8, wx / 3)
+    local stepZ = math.min(8, wz / 3)
+    for i = -3, 3 do
+        for j = -3, 3 do
+            local dx, dz = i * stepX, j * stepZ
+            local p = area.CFrame:PointToWorldSpace(Vector3.new(dx, area.Size.Y * 0.5 + 0.1, dz))
+            local localPt = area.CFrame:PointToObjectSpace(p)
+            if math.abs(localPt.X) <= area.Size.X * 0.5 - 2
+                and math.abs(localPt.Z) <= area.Size.Z * 0.5 - 2
+                and (dx * dx + dz * dz) >= minDist * minDist then
+                pts[#pts + 1] = p
+            end
+        end
+    end
+    table.sort(pts, function(a, b)
+        return (a - area.Position).Magnitude > (b - area.Position).Magnitude
+    end)
+    return pts
+end
+local function equipToolForPack(id)
+    local char = LP.Character
+    local hum = char and char:FindFirstChildOfClass('Humanoid')
+    local backpack = LP:FindFirstChildOfClass('Backpack')
+    if not char or not hum then return false end
+    local idStr = tostring(id)
+    for _, parent in ipairs({ backpack, char }) do
+        if parent then
+            for _, tool in ipairs(parent:GetChildren()) do
+                if tool:IsA('Tool') then
+                    local pid = tool:GetAttribute('PackId') or tool:GetAttribute('ItemId') or tool:GetAttribute('Id')
+                    if pid ~= nil and tostring(pid) == idStr then
+                        if tool.Parent ~= char then pcall(function() hum:EquipTool(tool) end) end
+                        return true
+                    end
+                end
+            end
+        end
+    end
+    -- Tool names may carry the pack id when attributes are absent.
+    for _, parent in ipairs({ backpack, char }) do
+        if parent then
+            for _, tool in ipairs(parent:GetChildren()) do
+                if tool:IsA('Tool') and string.find(tostring(tool.Name), idStr, 1, true) then
+                    if tool.Parent ~= char then pcall(function() hum:EquipTool(tool) end) end
+                    return true
+                end
+            end
+        end
+    end
+    return false
+end
+local function placePack()
+    local area = animeArea()
+    if not area then return false end
+    local placedCount = countTable(placedPacks())
+    local cap = maxOnPlot()
+    if placedCount >= cap then return false end
+    local packs = bagPacks()
+    local chosen
+    local now = os.clock()
+    for _, record in pairs(packs) do
+        if type(record) == 'table' and record.Id ~= nil then
+            local id = tostring(record.Id)
+            if (State.ItemRetry['place:' .. id] or 0) < now then chosen = record break end
+        end
+    end
+    if not chosen then return false end
+    if carried() then return false end
+    local id = tostring(chosen.Id)
+    if training() then leaveTreadmill() end
+    local target = homePoint()
+    if target and (rootAndHumanoid() and (rootAndHumanoid().Position - target).Magnitude > 28) then
+        if not returnHome() then return false end
+    end
+    equipToolForPack(id)
+    local pts = placementPositions(area)
+    if #pts == 0 then return false end
+    State.Mode = 'Placement'
+    status('Placing owned pack')
+    local offset = State.Placed % #pts
+    local attempts = math.min(#pts, 16)
+    for k = 1, attempts do
+        if not State.Alive or not Cfg.Enabled then break end
+        if carried() then break end
+        local position = pts[((k + offset - 1) % #pts) + 1]
+        local result = invoke('Packs', 'PlaceOwned', 'Place:' .. id .. ':' .. k, 0.18,
+            { PackId = id, Position = position })
+        if accepted(result) then
+            State.Placed = State.Placed + 1
+            State.LastProgress = os.clock()
+            State.ItemRetry['place:' .. id] = nil
+            State.Mode = 'Idle'
+            log('Placed pack ' .. id .. ' -> ' .. reasonOf(result))
+            return true
+        end
+        local why = reasonOf(result)
+        if why == 'COOLDOWN' or why == 'BUSY' then
+            sleep(0.30)
+        end
+    end
+    State.ItemRetry['place:' .. id] = os.clock() + 2.0
+    State.Mode = 'Idle'
+    return false
+end
+
+-- Selling -------------------------------------------------------------------
+-- Opened units stay in Packs.Placed and keep counting toward the plot capacity
+-- (BaseUpgradeConfig.GetUnitCapacity), so a full plot stops all stealing until
+-- low-rarity units are sold through Economy.SellItems.
+local RARITY_ORDER = { Common = 1, Uncommon = 2, Rare = 3, Epic = 4, Legendary = 5,
+    Mythical = 6, Cosmic = 7, Divine = 8, Omniversal = 9, Eternal = 10, AboveAll = 19 }
+local function rarityRankOf(name)
+    local ranks = Mod.Packs and Mod.Packs.RarityRank
+    if type(ranks) == 'table' and type(name) == 'string' and ranks[name] ~= nil then
+        return num(ranks[name])
+    end
+    return RARITY_ORDER[tostring(name)] or 99
+end
+local function recordRarity(record)
+    if type(record.Rarity) == 'string' then return record.Rarity end
+    if Mod.Packs and type(Mod.Packs.GetRecordRarity) == 'function' then
+        local ok, r = pcall(Mod.Packs.GetRecordRarity, record)
+        if ok and type(r) == 'string' then return r end
+    end
+    return nil
+end
+local function containerHasId(container, id)
+    for k, rec in pairs(container) do
+        if type(rec) == 'table' and tostring(rec.Id) == tostring(id) then return true end
+        if tostring(k) == tostring(id) then return true end
+    end
+    return false
+end
+local function sellCharacters()
+    if not Cfg.AutoSell then return 0 end
+    local now = os.clock()
+    if now < (State.NextSellAt or 0) then return 0 end
+    local maxRank = rarityRankOf(Cfg.SellMaxRarity)
+    if maxRank >= 99 then return 0 end
+    local cands = {}
+    for _, rec in pairs(placedPacks()) do
+        if type(rec) == 'table' and rec.Id ~= nil and isCharacterRecord(rec)
+            and rec.OpeningCommittedAt == nil and rec.Locked ~= true
+            and (State.ItemRetry['sell:' .. tostring(rec.Id)] or 0) < now then
+            local rank = rarityRankOf(recordRarity(rec))
+            if rank >= 1 and rank <= maxRank then
+                cands[#cands + 1] = { Id = rec.Id, Rank = rank, Weight = num(rec.Weight) }
+            end
+        end
+    end
+    local limit = 10
+    if #cands == 0 then
+        -- Plot full and everything left is above the configured threshold: sell the single lowest-rarity unit
+        -- so the farm keeps cycling instead of parking at 13/13.
+        for _, rec in pairs(placedPacks()) do
+            if type(rec) == 'table' and rec.Id ~= nil and isCharacterRecord(rec)
+                and rec.OpeningCommittedAt == nil and rec.Locked ~= true
+                and (State.ItemRetry['sell:' .. tostring(rec.Id)] or 0) < now then
+                local rank = rarityRankOf(recordRarity(rec))
+                if rank >= 1 and rank < 99 then
+                    cands[#cands + 1] = { Id = rec.Id, Rank = rank, Weight = num(rec.Weight) }
+                end
+            end
+        end
+        if #cands == 0 then return 0 end
+        limit = 1
+        log('Plot full: all units above ' .. tostring(Cfg.SellMaxRarity) .. ', selling lowest rarity')
+    end
+    table.sort(cands, function(a, b)
+        if a.Rank ~= b.Rank then return a.Rank < b.Rank end
+        if a.Weight ~= b.Weight then return a.Weight > b.Weight end
+        return tostring(a.Id) < tostring(b.Id)
+    end)
+    -- Economy.SellItems only sells from Packs.Backpack: unequip each chosen plot unit first.
+    local moved = {}
+    for i = 1, math.min(#cands, limit) do
+        if not State.Alive then break end
+        local id = cands[i].Id
+        local res = invoke('Packs', 'Unequip', 'Sell.Unequip', 0.35, id)
+        if accepted(res) then
+            local stop = os.clock() + 1.6
+            local gone = false
+            repeat
+                if not containerHasId(placedPacks(), id) then gone = true break end
+                sleep(0.08)
+            until os.clock() >= stop or not State.Alive
+            if gone then
+                moved[#moved + 1] = id
+            else
+                State.ItemRetry['sell:' .. tostring(id)] = os.clock() + 6.0
+            end
+        else
+            local why = reasonOf(res)
+            State.ItemRetry['sell:' .. tostring(id)] = os.clock() + ((why == 'BUSY' or why == 'COOLDOWN') and 1.0 or 8.0)
+            log('Unequip for sale ' .. tostring(id) .. ' -> ' .. tostring(why))
+        end
+    end
+    if #moved == 0 then
+        State.NextSellAt = os.clock() + 1.5
+        return 0
+    end
+    local sellCfg = shared('Configs/SellConfig')
+    local maxItems = (type(sellCfg) == 'table' and num(sellCfg.MaxItems) > 0) and num(sellCfg.MaxItems) or 1000
+    if #moved > maxItems then
+        for i = #moved, maxItems + 1, -1 do moved[i] = nil end
+    end
+    local result = invoke('Economy', 'SellItems', 'Sell.Units', 1.5, moved)
+    if type(result) == 'table' and result.Success then
+        local sold = type(result.SoldIds) == 'table' and #result.SoldIds or #moved
+        State.Sold = (State.Sold or 0) + sold
+        State.LastProgress = os.clock()
+        State.NextSellAt = os.clock() + 0.4
+        status(('Sold %d low-rarity unit(s) to free plot slots'):format(sold))
+        return sold
+    end
+    -- Sale failed: put the unequipped units back on the plot so income/speed is not lost.
+    local why = reasonOf(result)
+    log('SellItems -> ' .. tostring(why) .. ' ' .. tostring(type(result) == 'table' and result.Message or ''))
+    local area = animeArea()
+    local pts = area and placementPositions(area) or {}
+    if #pts > 0 then
+        for k, id in ipairs(moved) do
+            if containerHasId(bagPacks(), id) then
+                local position = pts[((State.Placed + k - 1) % #pts) + 1]
+                pcall(invoke, 'Packs', 'PlaceOwned', 'Sell.Restore:' .. tostring(id), 0.2,
+                    { PackId = id, Position = position })
+            end
+            State.ItemRetry['sell:' .. tostring(id)] = os.clock() + 15.0
+        end
+    end
+    State.NextSellAt = os.clock() + 5.0
+    return 0
+end
+
+-- Opening -------------------------------------------------------------------
+local function readyToOpen(record, now)
+    if type(record) ~= 'table' or record.Id == nil then return false end
+    if isCharacterRecord(record) then return false end
+    if record.OpeningCommittedAt ~= nil then return false end
+    if type(record.Placement) == 'table' and record.Placement.OpeningCommittedAt ~= nil then return false end
+    local endsAt = recordGrowthEnds(record)
+    if endsAt > 0 and endsAt + 0.6 > now then return false end
+    return true
+end
+local function openPack()
+    local now = nowUnix()
+    local clock = os.clock()
+    local bestId, bestReady
+    for _, record in pairs(placedPacks()) do
+        if type(record) == 'table' and record.Id ~= nil and readyToOpen(record, now) then
+            local id = tostring(record.Id)
+            if (State.ItemRetry['open:' .. id] or 0) < clock then
+                bestId = id
+                bestReady = record
+                break
+            end
+        end
+    end
+    if not bestId then return false end
+    if Cfg.AutoOpen == false then return false end
+    local result = invoke('Packs', 'OpenOwned', 'Open:' .. bestId, 0.45, bestId)
+    local why = reasonOf(result)
+    if accepted(result) then
+        State.Opened = State.Opened + 1
+        State.LastProgress = os.clock()
+        State.ItemRetry['open:' .. bestId] = os.clock() + 0.5
+        status('Opened pack (' .. State.Opened .. ' total)')
+        log('OpenOwned ok for ' .. bestId .. ' ' .. tostring(reasonOf(result)))
+        return true
+    end
+    if why == 'NOT_READY' then
+        State.ItemRetry['open:' .. bestId] = os.clock() + 1.0
+    elseif why == 'PROMPT_NOT_READY' then
+        State.ItemRetry['open:' .. bestId] = os.clock() + 0.8
+    elseif why == 'BUSY' or why == 'COOLDOWN' then
+        State.ItemRetry['open:' .. bestId] = os.clock() + 0.5
+    else
+        State.ItemRetry['open:' .. bestId] = os.clock() + 2.5
+    end
+    if result ~= nil then log('OpenOwned ' .. bestId .. ' -> ' .. why) end
+    return false
+end
+
+-- Training ------------------------------------------------------------------
+-- The treadmill model lives beside PlotModel in the plot slot folder (Workspace.Plots.<slot>.Treadmil),
+-- not inside PlotModel; the runtime PlayerTreadmill machine is a child of that model.
+local function findTreadmill()
+    local pm, slot = plotModel()
+    for _, root in ipairs({ slot, pm }) do
+        if root then
+            local t = root:FindFirstChild('Treadmil') or root:FindFirstChild('Treadmill')
+            if t then return t end
+        end
+    end
+    if slot then
+        local deep = slot:FindFirstChild('Treadmil', true) or slot:FindFirstChild('Treadmill', true)
+        if deep then return deep end
+        local pad = slot:FindFirstChild('PurplePad', true)
+        if pad and pad.Parent then return pad.Parent end
+    end
+    return nil
+end
+local function treadmillMachine()
+    local treadmill = findTreadmill()
+    if not treadmill then return nil, nil end
+    local ownerAttr = (Mod.Treadmill and Mod.Treadmill.Placement
+        and Mod.Treadmill.Placement.OwnerAttributeName) or 'TreadmillOwnerUserId'
+    local uid = tostring(LP.UserId)
+    local machine
+    for _, d in ipairs(treadmill:GetDescendants()) do
+        local owner = d:GetAttribute(ownerAttr)
+        if owner ~= nil and tostring(owner) == uid then
+            if d.Name == 'PlayerTreadmill' then
+                machine = d
+                break
+            end
+            machine = machine or d
+        end
+    end
+    if not machine then machine = treadmill:FindFirstChild('PlayerTreadmill', true) end
+    return machine, treadmill
+end
+treadmillSeat = function()
+    local machine, treadmill = treadmillMachine()
+    local seatName = (Mod.Treadmill and Mod.Treadmill.Placement and Mod.Treadmill.Placement.SeatName) or 'Seat'
+    local primaryName = (Mod.Treadmill and Mod.Treadmill.Placement and Mod.Treadmill.Placement.PrimaryPartName) or 'Primary'
+    if machine then
+        local seat = machine:FindFirstChild(seatName, true) or machine:FindFirstChild(primaryName, true)
+        if seat and seat:IsA('BasePart') then return seat end
+        if machine.PrimaryPart then return machine.PrimaryPart end
+        local part = machine:FindFirstChildWhichIsA('BasePart', true)
+        if part then return part end
+    end
+    -- No runtime machine yet: stand on the purple pad or the treadmill box to trigger the seat/touch logic.
+    local root = treadmill or findTreadmill()
+    if not root then return nil end
+    local pad = root:FindFirstChild('PurplePad', true)
+    if pad then
+        local padPart = pad:IsA('BasePart') and pad or pad:FindFirstChildWhichIsA('BasePart', true)
+        if padPart then return padPart end
+    end
+    local box = root:FindFirstChild('TreadmilBox', true)
+    if box and box:IsA('BasePart') then return box end
+    return root:FindFirstChildWhichIsA('BasePart', true)
+end
+local function retreatFromTreadmill(seat)
+    local root, hum = rootAndHumanoid()
+    local point = treadmillRetreatPoint(seat)
+    if not (root and point) then return false end
+    resetHumanoidState(hum)
+    root.CFrame = CFrame.new(point)
+    pcall(function() root.AssemblyLinearVelocity = Vector3.zero end)
+    return true
+end
+local function waitTrainingFor(seconds)
+    local stop = os.clock() + seconds
+    repeat
+        if training() then return true end
+        task.wait(0.1)
+    until os.clock() >= stop or not State.Alive
+    return training()
+end
+local function trySitOnTreadmill()
+    local root, hum = rootAndHumanoid()
+    local seat = treadmillSeat()
+    if not (root and hum and seat) then return false end
+    resetHumanoidState(hum)
+    local machine = treadmillMachine()
+    local primaryName = (Mod.Treadmill and Mod.Treadmill.Placement and Mod.Treadmill.Placement.PrimaryPartName) or 'Primary'
+    local primary = machine and machine:FindFirstChild(primaryName, true)
+    if primary and not primary:IsA('BasePart') then primary = nil end
+    -- Touch points: the seat top, then the machine Primary top; the server starts training on contact/proximity.
+    local spots = { seat }
+    if primary and primary ~= seat then spots[#spots + 1] = primary end
+    for _, spot in ipairs(spots) do
+        root, hum = rootAndHumanoid()
+        if not (root and hum) then return false end
+        resetHumanoidState(hum)
+        local above = spot.CFrame * CFrame.new(0, spot.Size.Y * 0.5 + 0.7, 0)
+        root.CFrame = CFrame.new(above.Position, above.Position + spot.CFrame.LookVector)
+        pcall(function() root.AssemblyLinearVelocity = Vector3.zero end)
+        if waitTrainingFor(1.2) then return true end
+    end
+    -- Last try: sit on the seat part if the machine exposes one.
+    root, hum = rootAndHumanoid()
+    if not (root and hum) then return false end
+    pcall(function() hum.Sit = true end)
+    local seated = seat.CFrame * CFrame.new(0, seat.Size.Y * 0.5 + 2.6, 0)
+    root.CFrame = seated
+    pcall(function() root.AssemblyLinearVelocity = Vector3.zero end)
+    if waitTrainingFor(1.6) then return true end
+    if Cfg.Debug then
+        local pos = root.Position
+        log(('treadmill enter miss: dist %.1f sit=%s seatPart=%s')
+            :format((pos - seat.Position).Magnitude, tostring(hum.Sit), tostring(hum.SeatPart)))
+    end
+    resetHumanoidState(hum)
+    return training()
+end
+-- Fully outside the machine's 24-stud interaction zone, then back in and onto the contact point.
+local function mountTreadmill()
+    local root, hum = rootAndHumanoid()
+    if not (root and hum) then return false end
+    restoreCollision()
+    resetHumanoidState(hum)
+    local seat = treadmillSeat()
+    if not seat then return false end
+    if (root.Position - seat.Position).Magnitude < 29 then
+        retreatFromTreadmill(seat)
+        sleep(1.0)
+    end
+    for attempt = 1, 2 do
+        if not State.Alive or not Cfg.Enabled then return false end
+        if training() then return true end
+        root, hum = rootAndHumanoid()
+        seat = treadmillSeat() or seat
+        if not (root and seat) then return false end
+        if (root.Position - seat.Position).Magnitude > 8 then
+            local ok = travel(seat.Position + Vector3.new(0, 0.5, 0), 'My treadmill', { arrive = 5, yOffset = 0.4 })
+            if not ok then return false end
+        end
+        if trySitOnTreadmill() then return true end
+        if attempt < 2 then
+            retreatFromTreadmill(seat)
+            sleep(0.9)
+        end
+    end
+    return false
+end
+local function trainBlock(seconds)
+    if not Cfg.AutoTrain then return false end
+    if carried() then return false end
+    if not treadmillSeat() then status('Treadmill unavailable') return false end
+    State.Mode = 'Training'
+    status('Training speed on treadmill')
+    local entered = mountTreadmill()
+    if not entered then
+        status('Treadmill enter not confirmed')
+        retreatFromTreadmill()
+        State.Mode = 'Idle'
+        return false
+    end
+    local duration = math.max(3, num(seconds) > 0 and num(seconds) or num(Cfg.TrainBlockSeconds))
+    local stop = os.clock() + duration
+    local lastCheck = 0
+    while State.Alive and Cfg.Enabled and Cfg.AutoTrain and os.clock() < stop do
+        if not training() then
+            -- The server can end a session (boost cycle, plot event); try once to re-seat.
+            if os.clock() - lastCheck > 3 then
+                lastCheck = os.clock()
+                if not trySitOnTreadmill() then break end
+            end
+        end
+        if carried() then break end
+        sleep(0.4)
+    end
+    leaveTreadmill()
+    State.TrainingCycles = State.TrainingCycles + 1
+    State.LastProgress = os.clock()
+    State.Mode = 'Idle'
+    return true
+end
+-- Failure cooldown: a rejected entry backs off 12s instead of hammering the treadmill every 3s.
+local function runTraining(seconds)
+    local now = os.clock()
+    if now < (State.NextTrainAt or 0) then return false end
+    local duration = math.max(3, num(seconds) > 0 and num(seconds) or num(Cfg.TrainBlockSeconds))
+    State.TrainingUntil = now + duration
+    local ok = trainBlock(duration)
+    State.TrainingUntil = nil
+    if not ok then State.NextTrainAt = os.clock() + 12.0 end
+    return ok
+end
+
+-- X2 quick-time event --------------------------------------------------------
+-- Server sends a 64-char token on Treadmill.Boost while training; the popup click returns the same token.
+local function installBoostTap()
+    local boostRemote = remote('Treadmill', 'Boost')
+    if not boostRemote then return end
+    local conn = boostRemote.OnClientEvent:Connect(function(token)
+        if not State.Alive or not Cfg.Enabled or not Cfg.AutoTapBoost then return end
+        if not training() then return end
+        local delay = math.clamp(num(Cfg.BoostTapDelayMs) / 1000, 0, 1.2)
+        task.delay(delay, function()
+            if not State.Alive or not Cfg.Enabled or not Cfg.AutoTapBoost then return end
+            if not training() then return end
+            local ok, err = pcall(function() boostRemote:FireServer(token) end)
+            if ok then State.BoostTaps = (State.BoostTaps or 0) + 1
+            else fail('Treadmill.Boost', err) end
+        end)
+    end)
+    State.Connections[#State.Connections + 1] = conn
+end
+
+-- Cash upgrades -------------------------------------------------------------
+local function budgetCap()
+    local reserve = math.clamp(num(Cfg.UpgradeCashReservePercent), 0, 95) / 100
+    return cash() * (1 - reserve)
+end
+local function canSpend(price)
+    price = tonumber(price)
+    return price ~= nil and price > 0 and price <= budgetCap()
+end
+local function levelNumber(...)
+    local candidates = { ... }
+    for _, key in ipairs(candidates) do
+        local v = playerLevel(key)
+        local n = tonumber(v)
+        if n then return n, key end
+        if type(v) == 'string' then
+            local tail = tonumber(string.match(v, '(%d+)$'))
+            if tail then return tail, key end
+        end
+    end
+    return 0, nil
+end
+local function upgradeBase()
+    local current = levelNumber('BaseUpgradeLevel', 'BaseLevel')
+    local price
+    if Mod.Base then
+        if type(Mod.Base.GetPriceForNextLevel) == 'function' then
+            local ok, v = pcall(Mod.Base.GetPriceForNextLevel, current)
+            if ok then price = v end
+        end
+        if price == nil and type(Mod.Base.GetPrice) == 'function' then
+            local ok, v = pcall(Mod.Base.GetPrice, current + 1)
+            if ok then price = v end
+        end
+    end
+    if not canSpend(price) then return false end
+    local result = invoke('BaseUpgrade', 'Purchase', 'Upg.Base', 0.6, {})
+    if accepted(result) then
+        State.Upgrades = State.Upgrades + 1
+        State.LastProgress = os.clock()
+        log('Base upgrade -> ' .. tostring(result.NextPrice or 'ok'))
+        return true
+    end
+    return false
+end
+local function upgradeTreadmill()
+    local level, key = levelNumber('TreadmillLevel', 'TreadmillUpgradeLevel')
+    local levelName = tostring(playerLevel(key or 'TreadmillLevel') or ('Level' .. level))
+    if Mod.Treadmill and type(Mod.Treadmill.GetPriceForNextLevel) == 'function' then
+        local ok, price = pcall(Mod.Treadmill.GetPriceForNextLevel, levelName)
+        if not ok or not canSpend(price) then return false end
+    else
+        return false
+    end
+    local result = invoke('Treadmill', 'Upgrade', 'Upg.Treadmill', 0.6, {})
+    if accepted(result) then
+        State.Upgrades = State.Upgrades + 1
+        State.LastProgress = os.clock()
+        log('Treadmill upgrade -> ' .. tostring(result.NextPrice or 'ok'))
+        return true
+    end
+    return false
+end
+local function upgradeLuck()
+    if not Mod.Luck then return false end
+    local level, key = levelNumber('HatchLuckLevel', 'LuckLevel', 'Luck')
+    if type(Mod.Luck.GetMaxPurchase) ~= 'function' then return false end
+    local ok, batch, price = pcall(Mod.Luck.GetMaxPurchase, level, budgetCap())
+    if not ok or num(batch) <= 0 then return false end
+    local mode = (num(batch) >= 2) and 'Max' or 'One'
+    local result = invoke('LuckMachine', 'Upgrade', 'Upg.Luck', 0.5, mode)
+    if accepted(result) then
+        State.Upgrades = State.Upgrades + 1
+        State.LastProgress = os.clock()
+        log('Luck upgrade (' .. mode .. ') -> ' .. tostring(result.NextPrice or 'ok'))
+        return true
+    end
+    return false
+end
+
+-- Auras / Coaches -----------------------------------------------------------
+local function ownCount(owned, id)
+    if type(owned) ~= 'table' then return 0 end
+    local v = owned[id]
+    if v == true then return 1 end
+    if type(v) == 'number' then return math.max(0, math.floor(v)) end
+    return 0
+end
+local function buyAura()
+    if not Mod.Auras or type(Mod.Auras.Ordered) ~= 'table' then return false end
+    local data = playerValue('Auras')
+    local owned = type(data) == 'table' and type(data.Owned) == 'table' and data.Owned or {}
+    local budget = budgetCap()
+    local pick, bestMult
+    for _, aura in ipairs(Mod.Auras.Ordered) do
+        if type(aura) == 'table' and aura.Id and type(aura.CashPrice) == 'number'
+            and ownCount(owned, aura.Id) == 0 and aura.CashPrice > 0 and aura.CashPrice <= budget then
+            local mult = tonumber(aura.SpeedMultiplier) or 0
+            if not pick or mult > bestMult then pick, bestMult = aura, mult end
+        end
+    end
+    if not pick then return false end
+    local result = invoke('Auras', 'Purchase', 'Aura.Buy', 0.8, pick.Id)
+    if accepted(result) then
+        State.Upgrades = State.Upgrades + 1
+        State.LastProgress = os.clock()
+        log('Aura purchased: ' .. tostring(pick.Id))
+        return true
+    end
+    return false
+end
+local function equipBestAura()
+    if not Mod.Auras or type(Mod.Auras.Ordered) ~= 'table' then return false end
+    local data = playerValue('Auras')
+    if type(data) ~= 'table' then return false end
+    local owned = type(data.Owned) == 'table' and data.Owned or {}
+    local equipped = tostring(data.Equipped or '')
+    local pick, bestMult
+    for _, aura in ipairs(Mod.Auras.Ordered) do
+        if type(aura) == 'table' and aura.Id and ownCount(owned, aura.Id) > 0 then
+            local mult = tonumber(aura.SpeedMultiplier) or 0
+            if not pick or mult > bestMult then pick, bestMult = aura, mult end
+        end
+    end
+    if not pick or pick.Id == equipped then return false end
+    local result = invoke('Auras', 'Equip', 'Aura.Equip', 0.8, pick.Id)
+    if accepted(result) then log('Aura equipped: ' .. tostring(pick.Id)) return true end
+    return false
+end
+local function coachOwnedTable(data)
+    if type(data) ~= 'table' then return {} end
+    local owned = data.Owned
+    if type(owned) == 'table' then return owned end
+    return {}
+end
+local function buyCoach()
+    if not Mod.Coaches or type(Mod.Coaches.Coaches) ~= 'table' then return false end
+    local data = playerValue(Mod.Coaches.DataKey or 'Coaches')
+    local owned = coachOwnedTable(data)
+    local budget = budgetCap()
+    local pick, bestBoost
+    for _, coach in ipairs(Mod.Coaches.Coaches) do
+        if type(coach) == 'table' and coach.Id and type(coach.Price) == 'number'
+            and ownCount(owned, coach.Id) == 0 and coach.Price > 0 and coach.Price <= budget then
+            local boost = tonumber(coach.Boost) or 0
+            if not pick or boost > bestBoost then pick, bestBoost = coach, boost end
+        end
+    end
+    if not pick then return false end
+    local result = invoke('Coaches', 'Purchase', 'Coach.Buy', 0.8, pick.Id)
+    if accepted(result) then
+        State.Upgrades = State.Upgrades + 1
+        State.LastProgress = os.clock()
+        log('Coach purchased: ' .. tostring(pick.Id))
+        return true
+    end
+    return false
+end
+local function equipBestCoach()
+    if not Mod.Coaches or type(Mod.Coaches.Coaches) ~= 'table' then return false end
+    local data = playerValue(Mod.Coaches.DataKey or 'Coaches')
+    if type(data) ~= 'table' then return false end
+    local owned = coachOwnedTable(data)
+    local equipped = tostring(data.Equipped or '')
+    local pick, bestBoost
+    for _, coach in ipairs(Mod.Coaches.Coaches) do
+        if type(coach) == 'table' and coach.Id and ownCount(owned, coach.Id) > 0 then
+            local boost = tonumber(coach.Boost) or 0
+            if not pick or boost > bestBoost then pick, bestBoost = coach, boost end
+        end
+    end
+    if not pick or pick.Id == equipped then return false end
+    local result = invoke('Coaches', 'Equip', 'Coach.Equip', 0.8, pick.Id)
+    if accepted(result) then log('Coach equipped: ' .. tostring(pick.Id)) return true end
+    return false
+end
+
+-- Claims --------------------------------------------------------------------
+local function claimDaily()
+    if playerValue('Daily') == nil and not remote('Daily', 'Claim') then return false end
+    local result = invoke('Daily', 'Claim', 'Daily.Claim', 5.0)
+    if accepted(result) then
+        State.Claimed = State.Claimed + 1
+        State.LastProgress = os.clock()
+        log('Daily reward claimed')
+        return true
+    end
+    return false
+end
+local function freeGiftReady()
+    local claimedAt = attr('FreeGiftClaimedAt')
+    if claimedAt == nil then claimedAt = playerValue('FreeGiftClaimedAt') end
+    if type(claimedAt) == 'number' then
+        -- Cooldown is server-defined; only block while a fresh claim timestamp is within 60 seconds.
+        return os.time() - claimedAt > 60
+    end
+    local group = attr('GroupRewardClaimed')
+    if group == true then return false end
+    return true
+end
+local function claimFreeGift()
+    if not remote('FreeGift', 'Claim') then return false end
+    if not freeGiftReady() then return false end
+    local result = invoke('FreeGift', 'Claim', 'Gift.Claim', 8.0)
+    if accepted(result) then
+        State.Claimed = State.Claimed + 1
+        State.LastProgress = os.clock()
+        log('Free gift claimed')
+        return true
+    end
+    return false
+end
+local function claimIndex()
+    if not Mod.Index then return false end
+    local state = playerValue('Index')
+    if type(state) ~= 'table' then return false end
+    local claimedAny = false
+    if type(Mod.Index.GetEntries) == 'function' and type(Mod.Index.IsClaimable) == 'function' then
+        local ok, entries = pcall(Mod.Index.GetEntries)
+        if ok and type(entries) == 'table' then
+            for _, entry in ipairs(entries) do
+                if type(entry) == 'table' and entry.StageName and entry.Name then
+                    local okc, claimable = pcall(Mod.Index.IsClaimable, state, entry, nil)
+                    if okc and claimable then
+                        local key = tostring(entry.StageName) .. ':' .. tostring(entry.Name)
+                        if (State.ItemRetry['index:' .. key] or 0) < os.clock() then
+                            local result = invoke('Index', 'ClaimReward', 'Index.Claim', 0.35, entry.StageName, entry.Name, nil)
+                            if accepted(result) then
+                                State.Claimed = State.Claimed + 1
+                                State.LastProgress = os.clock()
+                                claimedAny = true
+                                State.ItemRetry['index:' .. key] = os.clock() + 0.02
+                            else
+                                State.ItemRetry['index:' .. key] = os.clock() + 2.0
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    -- Mutations: claim every unlocked, unclaimed mutation flag for unlocked characters.
+    if os.clock() < (State.NextMutationScan or 0) then return claimedAny end
+    State.NextMutationScan = os.clock() + 5.0
+    if not claimedAny and type(Mod.Index.IsClaimable) == 'function' and type(Mod.Index.GetEntries) == 'function' then
+        local ok, entries = pcall(Mod.Index.GetEntries)
+        local mutationList = State.MutationIds
+        if not mutationList then
+            mutationList = {}
+            local okM, mutations = pcall(function() return shared('Configs/MutationConfig') end)
+            if okM and type(mutations) == 'table' then
+                local cfgRoot = type(mutations.Mutations) == 'table' and mutations.Mutations or mutations
+                for _, m in pairs(cfgRoot) do
+                    if type(m) == 'table' and type(m.Id) == 'string' and m.IndexHidden ~= true then
+                        mutationList[#mutationList + 1] = m.Id
+                    end
+                end
+            end
+            State.MutationIds = mutationList
+        end
+        if ok and type(entries) == 'table' and #mutationList > 0 then
+            for _, entry in ipairs(entries) do
+                if type(entry) == 'table' and entry.StageName and entry.Name then
+                    for _, mut in ipairs(mutationList) do
+                        local okc, claimable = pcall(Mod.Index.IsClaimable, state, entry, mut)
+                        if okc and claimable then
+                            local key = tostring(entry.StageName) .. ':' .. tostring(entry.Name) .. ':' .. tostring(mut)
+                            if (State.ItemRetry['index:' .. key] or 0) < os.clock() then
+                                local result = invoke('Index', 'ClaimReward', 'Index.Claim', 0.35, entry.StageName, entry.Name, mut)
+                                if accepted(result) then
+                                    State.Claimed = State.Claimed + 1
+                                    State.LastProgress = os.clock()
+                                    claimedAny = true
+                                    State.ItemRetry['index:' .. key] = os.clock() + 0.02
+                                    break
+                                else
+                                    State.ItemRetry['index:' .. key] = os.clock() + 2.0
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return claimedAny
+end
+
+-- Equip best / Rebirth ------------------------------------------------------
+local function equipBest()
+    if carried() then return false end
+    local packsResult = invoke('Packs', 'EquipBest', 'Equip.Packs', 2.0)
+    local itemsResult = invoke('Items', 'EquipBest', 'Equip.Items', 2.0)
+    return packsResult ~= nil or itemsResult ~= nil
+end
+local function doRebirth()
+    if carried() then return false end
+    if not Mod.Rebirth or type(Mod.Rebirth.Requirement) ~= 'table' then return false end
+    local base = num(Mod.Rebirth.Requirement.Base)
+    local growth = num(Mod.Rebirth.Requirement.Growth)
+    if base <= 0 or growth <= 0 then return false end
+    local rebirths = levelNumber(Mod.Rebirth.DataKey or 'Rebirths', 'Rebirths')
+    local req = base * (growth ^ rebirths)
+    if speed() < req then return false end
+    local home = homePoint()
+    local root = rootAndHumanoid()
+    if home and root and (root.Position - home).Magnitude > 20 then
+        if not returnHome() then return false end
+    end
+    local result = invoke('Rebirth', 'Request', 'Rebirth.Request', 3.0)
+    if accepted(result) then
+        State.Upgrades = State.Upgrades + 1
+        State.LastProgress = os.clock()
+        log('Rebirth requested at ' .. tostring(rebirths))
+        return true
+    end
+    return false
+end
+
+-- Maintenance ---------------------------------------------------------------
+local MAINTENANCE = {
+    { key = 'AutoRebirth', busy = true, fn = doRebirth },
+    { key = 'AutoTreadmillUpgrade', fn = upgradeTreadmill },
+    { key = 'AutoBaseUpgrade', fn = upgradeBase },
+    { key = 'AutoLuckUpgrade', fn = upgradeLuck },
+    { key = 'AutoAuras', fn = buyAura },
+    { key = 'AutoAuras', fn = equipBestAura },
+    { key = 'AutoCoaches', fn = buyCoach },
+    { key = 'AutoCoaches', fn = equipBestCoach },
+    { key = 'AutoDaily', fn = claimDaily },
+    { key = 'AutoFreeGift', fn = claimFreeGift },
+    { key = 'AutoIndex', fn = claimIndex },
+    { key = 'AutoEquipBest', fn = equipBest },
+}
+local function performMaintenance(budget)
+    if not State.Alive or not Cfg.Enabled or carried() or training() then return false end
+    local acted = false
+    local spent = 0
+    local allowance = budget or 0.6
+    local start = os.clock()
+    for _, item in ipairs(MAINTENANCE) do
+        if Cfg[item.key] then
+            local ok, res = pcall(item.fn)
+            if ok and res then
+                acted = true
+                if spent >= 2 and os.clock() - start >= allowance then break end
+                spent = spent + 1
+            end
+        end
+    end
+    return acted
+end
+
+-- Controller ----------------------------------------------------------------
+local function controllerStep()
+    if not State.Alive or not Cfg.Enabled then
+        if State.Status ~= 'Paused' then status('Paused') end
+        sleep(0.25)
+        return
+    end
+    if not initModules() then
+        status('Waiting for game data receiver')
+        sleep(1.2)
+        return
+    end
+    if not ownedPlot() then status('Waiting for owned plot') sleep(1.0) return end
+    if not rootAndHumanoid() then status('Waiting for character respawn') sleep(0.8) return end
+
+    local carry = carried()
+    if carry then
+        if Cfg.AutoReturn then
+            local name = tostring(carry.PackName or carry.Rarity or 'pack')
+            status('Carrying ' .. name .. ' - returning home')
+            local ok, why = returnHome(true)
+            if ok then
+                if finishDelivery() then
+                    State.Trips = State.Trips + 1
+                    State.RunTrips = State.RunTrips + 1
+                    State.LastProgress = os.clock()
+                    status('Delivered ' .. name .. ' (' .. State.Trips .. ' total)')
+                else
+                    State.Lost = State.Lost + 1
+                    status('Carry did not clear at base')
+                end
+            elseif why == 'lost' then
+                State.Lost = State.Lost + 1
+                State.LastProgress = os.clock()
+                status('Pack lost on return (guard)')
+            end
+            State.Mode = 'Idle'
+            sleep(0.2)
+        else
+            status('Carrying pack - auto return OFF')
+            sleep(1.0)
+        end
+        return
+    end
+
+    local hp = healthPercent()
+    if hp < num(Cfg.MinimumHealthPercent) then
+        status(('Health recovery (%d%%)'):format(math.floor(hp)))
+        local target = homePoint()
+        local root = rootAndHumanoid()
+        if target and root and (root.Position - target).Magnitude > 25 then
+            travel(target, 'My base', { arrive = 4, yOffset = 0.6 })
+        end
+        sleep(1.0)
+        return
+    end
+
+    if training() then
+        if State.TrainingUntil and State.TrainingUntil > os.clock() then
+            status('Training speed')
+            sleep(0.5)
+            return
+        end
+        leaveTreadmill()
+    end
+
+    if os.clock() >= (State.NextMaint or 0) then
+        State.NextMaint = os.clock() + 1.2
+        performMaintenance(0.8)
+    end
+
+    -- Placed characters keep counting toward the cap: sell low-rarity units only when the plot is full.
+    if Cfg.AutoSell and countTable(placedPacks()) >= maxOnPlot() then sellCharacters() end
+
+    if Cfg.AutoPlace and placePack() then sleep(num(Cfg.FarmPause)) return end
+    if Cfg.AutoOpen and openPack() then sleep(num(Cfg.FarmPause)) return end
+
+    local placedCount = countTable(placedPacks())
+    local bagCount = countTable(bagPacks())
+    local canPlaceMore = placedCount < maxOnPlot()
+    local canSteal = canPlaceMore and bagCount == 0
+
+    if Cfg.AutoSteal and canSteal then
+        if Cfg.AutoTrain and State.RunTrips >= math.max(1, num(Cfg.TrainEveryTrips)) then
+            State.RunTrips = 0
+            runTraining(Cfg.TrainBlockSeconds)
+            sleep(0.25)
+            return
+        end
+        local ok, why = stealOne()
+        if ok then
+            sleep(num(Cfg.FarmPause))
+            return
+        end
+        if why == 'none' then
+            if Cfg.AutoTrain then
+                State.RunTrips = 0
+                runTraining(Cfg.TrainBlockSeconds)
+            else
+                status('No eligible spawned packs')
+            end
+            sleep(1.0)
+            return
+        end
+        if why == 'lowhealth' then sleep(1.5) return end
+        if why == 'lost' then sleep(0.5) return end
+        sleep(0.45)
+        return
+    end
+
+    if not canPlaceMore then
+        status(('Plot full (%d/%d)%s'):format(placedCount, maxOnPlot(),
+            Cfg.AutoSell and ' - no sellable units left' or ' - enable Auto Sell'))
+        sleep(2.0)
+        return
+    end
+    if bagCount > 0 then
+        status('Owned pack waiting to be placed')
+        sleep(0.5)
+        return
+    end
+    status('Idle')
+    sleep(0.4)
+end
+
+-- Unload --------------------------------------------------------------------
+local window, statusLabel, metaLabel, nativePanel
+local function unload()
+    if not State.Alive then return end
+    State.Alive = false
+    Cfg.Enabled = false
+    cancelMovement()
+    for _, conn in ipairs(State.Connections) do
+        pcall(function() conn:Disconnect() end)
+    end
+    State.Connections = {}
+    if window then pcall(function() window:Destroy() end) end
+    if nativePanel then pcall(function() nativePanel:Destroy() end) end
+    if Env.PuckAFK_StealAnimePack == State then Env.PuckAFK_StealAnimePack = nil end
+    print('[PuckAFK Anime Pack v' .. VERSION .. '] Unloaded; travel, collisions, connections, and UI stopped.')
+end
+State.Unload = unload
+
+-- Native emergency panel ----------------------------------------------------
+local function nativeFallback()
+    local parentGui = LP:FindFirstChild('PlayerGui') or LP:WaitForChild('PlayerGui', 10)
+    if not parentGui then return end
+    local gui = Instance.new('ScreenGui')
+    gui.Name = 'PuckAFK_AnimePack_Fallback'
+    gui.ResetOnSpawn = false
+    gui.Parent = parentGui
+    nativePanel = gui
+    local frame = Instance.new('Frame')
+    frame.Size = UDim2.fromOffset(340, 210)
+    frame.Position = UDim2.new(0, 18, 0.5, -105)
+    frame.BackgroundColor3 = Color3.fromRGB(16, 19, 28)
+    frame.BorderSizePixel = 0
+    frame.Parent = gui
+    local corner = Instance.new('UICorner')
+    corner.CornerRadius = UDim.new(0, 8)
+    corner.Parent = frame
+    local label = Instance.new('TextLabel')
+    label.Size = UDim2.new(1, -20, 0, 44)
+    label.Position = UDim2.fromOffset(10, 8)
+    label.BackgroundTransparency = 1
+    label.TextColor3 = Color3.fromRGB(239, 239, 244)
+    label.Font = Enum.Font.GothamBold
+    label.TextSize = 13
+    label.Text = 'PuckAFK | Anime Pack v' .. VERSION .. '\nPuckUI unavailable - emergency controls'
+    label.Parent = frame
+    local function btn(text, x, callback)
+        local b = Instance.new('TextButton')
+        b.Size = UDim2.fromOffset(150, 32)
+        b.Position = UDim2.fromOffset(x, 64)
+        b.BackgroundColor3 = Color3.fromRGB(42, 48, 68)
+        b.TextColor3 = Color3.new(1, 1, 1)
+        b.Font = Enum.Font.GothamSemibold
+        b.TextSize = 12
+        b.Text = text
+        b.Parent = frame
+        b.Activated:Connect(callback)
+        return b
+    end
+    btn('START / STOP', 10, function()
+        if not State.Alive then return end
+        Cfg.Enabled = not Cfg.Enabled
+        status(Cfg.Enabled and 'Farm enabled' or 'Farm paused')
+        if not Cfg.Enabled then cancelMovement() end
+    end)
+    btn('UNLOAD', 170, unload)
+    local sub = Instance.new('TextLabel')
+    sub.Size = UDim2.new(1, -20, 0, 70)
+    sub.Position = UDim2.fromOffset(10, 104)
+    sub.BackgroundTransparency = 1
+    sub.TextColor3 = Color3.fromRGB(182, 204, 237)
+    sub.Font = Enum.Font.Code
+    sub.TextSize = 12
+    sub.TextWrapped = true
+    sub.TextXAlignment = Enum.TextXAlignment.Left
+    sub.Text = 'State: starting'
+    sub.Parent = frame
+    local sl, ml = { s = '', m = '' }, { m = '' }
+    statusLabel = {
+        Set = function(_, v)
+            sl.s = tostring(v)
+            sub.Text = sl.s .. (ml.m ~= '' and ('\n' .. ml.m) or '')
+        end,
+    }
+    metaLabel = {
+        Set = function(_, v)
+            ml.m = tostring(v)
+            sub.Text = sl.s .. '\n' .. ml.m
+        end,
+    }
+end
+
+-- PuckUI --------------------------------------------------------------------
+local STAGE_OPTIONS = { 'Stage1', 'Stage2', 'Stage3', 'Stage4', 'Stage5', 'Stage6', 'Stage7', 'Stage8',
+    'Stage9', 'Stage10', 'Stage11', 'Stage12', 'Stage13', 'Stage14', 'Stage15' }
+
+local function createUI()
+    local ok, library = pcall(function()
+        local REPO_BASE = (type(Env.ZentynalRepo) == 'string' and Env.ZentynalRepo ~= '' and Env.ZentynalRepo)
+            or 'https://raw.githubusercontent.com/HopeThisWorkPpp/Beyond-nen/main/'
+        local Hub = Env.ZentynalHub or loadstring(game:HttpGet(REPO_BASE .. 'ZentynalHub.lua'))()
+        if type(Hub) ~= 'table' then error('hub failed to load') end
+        local ICONS = { Farm = 'Farm', Packs = 'Farm', Upgrades = 'Farm', Settings = 'Config' }
+        local lib = {}
+        function lib:CreateWindow(o)
+            local zWindow = Hub.Create({ Game = 'Steal an Anime Pack' })
+            zWindow:AddGroup('Steal an Anime Pack')
+            local win = {}
+            function win:SetCloseCallback() end
+            function win:Destroy() pcall(function() zWindow:Destroy() end) end
+            function win:CreateTab(title)
+                local zTab = zWindow:AddTab(title, ICONS[title] or 'Config')
+                local tab = {}
+                local current, sides = nil, 0
+                local function newSection(name)
+                    sides = sides + 1
+                    current = zTab:Section(name, (sides % 2 == 1) and 'Left' or 'Right')
+                    return current
+                end
+                local function sec() return current or newSection('General') end
+                function tab:CreateSection(name) newSection(tostring(name)) end
+                function tab:CreateLabel(text) return sec():Label(tostring(text)) end
+                function tab:CreateButton(b)
+                    return sec():Button({ Text = tostring(b.Name), Callback = b.Callback })
+                end
+                function tab:CreateToggle(t)
+                    return sec():Toggle({
+                        Text = tostring(t.Name), Default = t.CurrentValue == true,
+                        Callback = function(v)
+                            if type(v) ~= 'boolean' then return end
+                            if t.Callback then t.Callback(v) end
+                        end,
+                    })
+                end
+                function tab:CreateDropdown(d)
+                    local default = type(d.CurrentOption) == 'table' and d.CurrentOption[1] or d.CurrentOption
+                    return sec():Dropdown({
+                        Text = tostring(d.Name), Options = d.Options, Default = default,
+                        Callback = function(v) if d.Callback then d.Callback(v) end end,
+                    })
+                end
+                function tab:CreateSlider(s)
+                    local step = s.Increment or 1
+                    local label = tostring(s.Name) .. ((s.Suffix and s.Suffix ~= '') and (' (' .. s.Suffix .. ')') or '')
+                    return sec():Slider({
+                        Text = label, Min = s.Range[1], Max = s.Range[2],
+                        Default = s.CurrentValue, Increment = step,
+                        Format = (step >= 1) and '%d' or '%s',
+                        Callback = function(n)
+                            n = tonumber(n)
+                            if n and s.Callback then s.Callback(n) end
+                        end,
+                    })
+                end
+                return tab
+            end
+            return win
+        end
+        return lib
+    end)
+    if not ok or type(library) ~= 'table' or type(library.CreateWindow) ~= 'function' then
+        fail('ZentynalUI', library)
+        nativeFallback()
+        return
+    end
+    local made, err = pcall(function()
+        window = library:CreateWindow({
+            Name = 'Steal an Anime Pack', Title = 'Steal an Anime Pack v' .. VERSION,
+            GuiName = 'PuckAFK_StealAnimePack_UI', ConfigId = ConfigId,
+            Width = 480, Height = 500,
+        })
+    end)
+    if not made or not window then
+        fail('PuckUI.CreateWindow', err)
+        window = nil
+        nativeFallback()
+        return
+    end
+    pcall(function() window:SetCloseCallback(unload) end)
+
+    local function toggle(tab, key, name)
+        tab:CreateToggle({
+            Name = name, Flag = flagFor(key), CurrentValue = Cfg[key] == true,
+            Callback = function(value)
+                Cfg[key] = value == true
+                if key == 'Enabled' and not Cfg.Enabled then cancelMovement() end
+            end,
+        })
+    end
+    local function dropdown(tab, key, name, options)
+        tab:CreateDropdown({
+            Name = name, Flag = flagFor(key), Options = options,
+            CurrentOption = { Cfg[key] },
+            Callback = function(value)
+                Cfg[key] = type(value) == 'table' and value[1] or value
+            end,
+        })
+    end
+    local function slider(tab, key, name, min, max, step, suffix)
+        tab:CreateSlider({
+            Name = name, Flag = flagFor(key), Range = { min, max }, Increment = step,
+            Suffix = suffix or '', CurrentValue = Cfg[key],
+            Callback = function(v) Cfg[key] = tonumber(v) or Cfg[key] end,
+        })
+    end
+
+    local tab = window:CreateTab('Farm')
+    tab:CreateSection('Smart planner')
+    toggle(tab, 'Enabled', 'Enable Smart Autofarm')
+    toggle(tab, 'AutoSteal', 'Auto Steal Spawned Packs')
+    toggle(tab, 'AutoReturn', 'Return To Owned Base')
+    toggle(tab, 'AutoTrain', 'Auto Speed Training')
+    toggle(tab, 'AutoTapBoost', 'Auto Tap x2 Treadmill Boost')
+    slider(tab, 'BoostTapDelayMs', 'Boost Tap Delay', 0, 800, 20, 'ms')
+    dropdown(tab, 'StageMode', 'Stage Selection', { 'Highest Safe', 'Nearest', 'Selected Stage' })
+    dropdown(tab, 'SelectedStage', 'Manual Stage', STAGE_OPTIONS)
+    slider(tab, 'SpeedFloorPercent', 'Stage Speed Floor', 50, 150, 5, '%')
+    slider(tab, 'TrainEveryTrips', 'Trips Between Training', 1, 12, 1, '')
+    slider(tab, 'TrainBlockSeconds', 'Training Seconds', 8, 90, 2, 's')
+    slider(tab, 'FarmPause', 'Loop Pause', 0.05, 1.5, 0.05, 's')
+    tab:CreateSection('Current state')
+    statusLabel = tab:CreateLabel('State: starting')
+    metaLabel = tab:CreateLabel('Trips 0 | Placed 0 | Opened 0')
+
+    tab = window:CreateTab('Packs')
+    tab:CreateSection('Own plot and collection')
+    toggle(tab, 'AutoPlace', 'Auto Place Carried Packs')
+    toggle(tab, 'AutoOpen', 'Auto Open Ready Packs')
+    toggle(tab, 'AutoEquipBest', 'Auto Equip Best Units & Items')
+    toggle(tab, 'AutoSell', 'Auto Sell Low Rarity Units When Plot Full')
+    dropdown(tab, 'SellMaxRarity', 'Sell Up To Rarity', { 'Common', 'Uncommon', 'Rare', 'Epic' })
+    toggle(tab, 'AutoIndex', 'Claim Index Rewards')
+    toggle(tab, 'AutoDaily', 'Claim Daily Rewards')
+    toggle(tab, 'AutoFreeGift', 'Claim Free Gifts')
+
+    tab = window:CreateTab('Upgrades')
+    tab:CreateSection('Cash upgrades')
+    toggle(tab, 'AutoTreadmillUpgrade', 'Upgrade Treadmill')
+    toggle(tab, 'AutoBaseUpgrade', 'Expand Base / Pen')
+    toggle(tab, 'AutoLuckUpgrade', 'Upgrade Hatch Luck')
+    toggle(tab, 'AutoAuras', 'Purchase & Equip Cash Auras')
+    toggle(tab, 'AutoCoaches', 'Purchase & Equip Cash Coaches')
+    toggle(tab, 'AutoRebirth', 'Auto Rebirth (Requires Speed)')
+    slider(tab, 'UpgradeCashReservePercent', 'Cash Reserve', 0, 80, 5, '%')
+
+    tab = window:CreateTab('Settings')
+    tab:CreateSection('Movement and safety')
+    toggle(tab, 'Noclip', 'Noclip During Travel')
+    slider(tab, 'MinimumHealthPercent', 'Minimum Health Before Steal', 10, 90, 5, '%')
+    tab:CreateSection('Diagnostics')
+    toggle(tab, 'Debug', 'Debug Logging')
+    tab:CreateButton({ Name = 'Unload Script', Callback = unload })
+end
+
+-- Boot / status refresh -----------------------------------------------------
+if type(task) ~= 'table' or type(task.spawn) ~= 'function' then
+    warn('[PuckAFK Anime Pack] Executor does not expose task.spawn')
+    return
+end
+
+State.Connections[#State.Connections + 1] = LP.CharacterAdded:Connect(function()
+    restoreCollision()
+    State.TravelToken = (State.TravelToken or 0) + 1
+end)
+
+createUI()
+installBoostTap()
+
+task.spawn(function()
+    while State.Alive do
+        local ok, err = pcall(controllerStep)
+        if not ok then
+            fail('controller', err)
+            State.Mode = 'Idle'
+            sleep(0.8)
+        end
+    end
+end)
+
+task.spawn(function()
+    while State.Alive do
+        if statusLabel then
+            pcall(function() statusLabel:Set('State: ' .. tostring(State.Status)) end)
+        end
+        if metaLabel then
+            pcall(function()
+                metaLabel:Set(string.format('Speed %s | Cash %s | Trips %d | Placed %d | Opened %d | Sold %d | Lost %d | x2 Taps %d',
+                    tostring(math.floor(speed())), tostring(math.floor(cash())), State.Trips,
+                    State.Placed, State.Opened, State.Sold or 0, State.Lost, State.BoostTaps or 0))
+            end)
+        end
+        task.wait(0.5)
+    end
+end)
+
+print('[PuckAFK Anime Pack v' .. VERSION .. '] Loaded. Toggle "Enable Smart Autofarm" in PuckUI.')
