@@ -1,0 +1,5856 @@
+--[[
+	Zentynal Hub // Forsaken
+	Target PlaceId: 18687417158 (Forsaken)
+	UI: Zentynal Hub (toggle key in the Settings tab)
+	Feature logic ported from the ScriptWare Forsaken script (Chill Guy / Happy Thukuna).
+	The original WindUI calls are routed into the Zentynal UI by the small adapter below.
+]]
+local ENV = (getgenv and getgenv()) or _G
+if type(ENV.__ZENT_FORSAKEN_CLEANUP) == "function" then
+	pcall(ENV.__ZENT_FORSAKEN_CLEANUP)
+end
+
+local REPO_BASE = (type(ENV.ZentynalRepo) == "string" and ENV.ZentynalRepo ~= "" and ENV.ZentynalRepo)
+	or "https://raw.githubusercontent.com/HopeThisWorkPpp/Beyond-nen/main/"
+local okHub, Hub = pcall(function()
+	return ENV.ZentynalHub or loadstring(game:HttpGet(REPO_BASE .. "ZentynalHub.lua"))()
+end)
+if not okHub or type(Hub) ~= "table" then
+	error("[Zentynal] Failed to load the hub: " .. tostring(Hub))
+end
+
+local zWindow = Hub.Create({ Game = "Forsaken" })
+zWindow:AddGroup("Forsaken")
+
+-- WindUI-style adapter -> Zentynal UI ----------------------------------------
+local TAB_ICONS = { Main = "Movement", Misc = "Config", Generator = "Farm", Player = "Movement", Visuals = "Visuals", Aimbot = "Combat", Combat = "Combat" }
+
+local function makeTab(title)
+	local zTab = zWindow:AddTab(title, TAB_ICONS[title] or "Config")
+	local proxy = {}
+	local current, sideCount = nil, 0
+
+	local function newSection(name)
+		sideCount += 1
+		current = zTab:Section(name, (sideCount % 2 == 1) and "Left" or "Right")
+		return current
+	end
+	local function sec()
+		return current or newSection("General")
+	end
+
+	function proxy:Section(o)
+		newSection((o and o.Title) or "Section")
+		return proxy
+	end
+	function proxy:Paragraph(o)
+		return sec():Paragraph(tostring(o.Title or ""), tostring(o.Desc or ""))
+	end
+	function proxy:Divider()
+		return sec():Divider()
+	end
+	function proxy:Button(o)
+		local s = sec()
+		if o.Desc and o.Desc ~= "" then s:Label(o.Desc) end
+		return s:Button({ Text = tostring(o.Title or "Button"), Callback = o.Callback })
+	end
+	function proxy:Toggle(o)
+		return sec():Toggle({
+			Text = tostring(o.Title or "Toggle"),
+			Description = o.Desc,
+			Default = o.Value == true or o.Default == true,
+			Callback = function(v)
+				if type(v) ~= "boolean" then return end
+				if o.Callback then o.Callback(v) end
+			end,
+		})
+	end
+	function proxy:Slider(o)
+		local v = o.Value or {}
+		return sec():Slider({
+			Text = tostring(o.Title or "Slider"),
+			Min = v.Min or 0, Max = v.Max or 100, Default = v.Default or v.Min or 0,
+			Increment = v.Step or 1,
+			Format = ((v.Step or 1) >= 1) and "%d" or "%s",
+			Callback = function(n)
+				n = tonumber(n)
+				if n and o.Callback then o.Callback(n) end
+			end,
+		})
+	end
+	function proxy:Dropdown(o)
+		local values = o.Values or {}
+		local default = (type(o.Value) == "string" and table.find(values, o.Value)) and o.Value or values[1]
+		local ctrl = sec():Dropdown({
+			Text = tostring(o.Title or "Dropdown"), Options = values, Default = default,
+			Callback = function(v) if o.Callback then o.Callback(v) end end,
+		})
+		if default ~= nil and o.Callback then task.defer(o.Callback, default) end
+		return ctrl
+	end
+	function proxy:Keybind(o)
+		local key = o.Key
+		if type(key) == "string" then key = Enum.KeyCode[key] end
+		return sec():Keybind({ Text = tostring(o.Title or "Keybind"), Default = key, Callback = o.Callback })
+	end
+	function proxy:Colorpicker(o)
+		return sec():ColorPicker({ Text = tostring(o.Title or "Color"), Default = o.Default, Callback = o.Callback })
+	end
+	return proxy
+end
+
+local dist = {}
+function dist:Notify(o)
+	pcall(function()
+		zWindow:Notify({ Title = o.Title or "Forsaken", Content = o.Content or "", Type = "info", Duration = o.Duration or 4 })
+	end)
+end
+local window = {}
+function window:Tab(o) return makeTab(o.Title) end
+
+do
+	ENV.__ZENT_FORSAKEN_CLEANUP = function()
+		pcall(function() zWindow:Destroy() end)
+	end
+end
+-- end adapter ------------------------------------------------------------------
+
+local players = game:GetService("Players")
+local workspaceService = game:GetService("Workspace")
+local replicatedStorage = game:GetService("ReplicatedStorage")
+local coreGui = game:GetService("CoreGui")
+local runService = game:GetService("RunService")
+local virtualInputManager = game:GetService("VirtualInputManager")
+local tweenService = game:GetService("TweenService")
+local userInputService = game:GetService("UserInputService")
+local starterGui = game:GetService("StarterGui")
+local testService = game:GetService("TestService")
+local debris = game:GetService("Debris")
+local textChatService = game:GetService("TextChatService")
+
+local map = {}
+local map2 = { "rbxassetid://201858045", "rbxassetid://139012439429121" }
+local map3 = { "rbxassetid://109525294317144" }
+local map4 = { "rbxassetid://112809109188560", "rbxassetid://102228729296384" }
+local map5 = { "rbxassetid://12222225", "rbxassetid://83851356262523" }
+local map6 = { "rbxassetid://609342351" }
+local list = {}
+local teleportDropdown
+local upinnipu
+
+for _, value in pairs(players:GetChildren()) do
+  table.insert(list, value.Name)
+end
+
+table.sort(list)
+
+local localPlayer = players.LocalPlayer
+local mainTab = window:Tab({ Title = "Main", Icon = "bolt" })
+local miscTab = window:Tab({ Title = "Misc", Icon = "book-open" })
+local generatorTab = window:Tab({ Title = "Generator", Icon = "box" })
+local playerTab = window:Tab({ Title = "Player", Icon = "user" })
+local visualsTab = window:Tab({ Title = "Visuals", Icon = "eye" })
+local aimbotTab = window:Tab({ Title = "Aimbot", Icon = "sword" })
+local combatTab = window:Tab({ Title = "Combat", Icon = "axe" })
+
+mainTab:Section({ Title = "Teleport" })
+mainTab:Paragraph({
+  Title = "Fixed Auto teleport players.",
+  Desc = "auto teleport other player, can't cilck false becuase error, please click you name ("
+    .. localPlayer.Name .. ") and has to been stopped.",
+})
+teleportDropdown = mainTab:Dropdown({
+  Title = "Select Teleport Player",
+  Values = list,
+  SearchBarEnabled = true,
+  Value = list,
+  Callback = function(value2) upinnipu = value2 end,
+})
+local loopTeleportPlayers = false
+mainTab:Button({
+  Title = "Refresh Player List",
+  Desc = "reload the player list in the dropdown above.",
+  Callback = function()
+    list = {}
+    for _, value3 in pairs(players:GetChildren()) do
+      table.insert(list, value3.Name)
+    end
+    table.sort(list)
+    pcall(function() teleportDropdown:SetOptions(list) end)
+  end,
+})
+mainTab:Toggle({
+  Title = "Loop Teleport to Selected Player",
+  Desc = "keeps you on the selected player. turn it off to stop.",
+  Callback = function(on)
+    loopTeleportPlayers = on
+    if not on then return end
+    task.spawn(function()
+      while loopTeleportPlayers do
+        pcall(function()
+          players.LocalPlayer.Character.HumanoidRootPart.CFrame = players[upinnipu].Character.HumanoidRootPart.CFrame
+        end)
+        task.wait()
+      end
+    end)
+  end,
+})
+mainTab:Button({
+  Title = "Teleport to Players",
+  Desc = "make teleport player.",
+  Callback = function()
+    localPlayer.Character.HumanoidRootPart.CFrame = players
+      [upinnipu].Character.HumanoidRootPart.CFrame
+  end,
+})
+mainTab:Toggle({
+  Title = "Auto Teleport to Players",
+  Desc = "make teleport player.",
+  Callback = function(value6)
+    if value6 then
+      dist:Notify({
+        Title = "Error",
+        Content = "Auto Teleport to Player has been error script meanwhile.",
+        Icon = "x",
+        Duration = 3,
+      })
+      warn("Auto Teleport to Player - error script require meanwhile.")
+    end
+  end,
+})
+mainTab:Section({ Title = "Teleport Items" })
+mainTab:Button({
+  Title = "Bring all",
+  Desc = "Take a for everything.",
+  Callback = function()
+    all = {}
+
+    for _, value7 in pairs(workspace.Map.Ingame.Map:GetDescendants()) do
+      table.insert(all, value7)
+    end
+
+    for _, value8 in pairs(all) do
+      if value8.Name == "Medkit" and value8.Name == "BloxyCola" then
+        value8.ItemRoot.CFrame = localPlayer.Character.HumanoidRootPart.CFrame
+      end
+    end
+  end,
+})
+mainTab:Button({
+  Title = "Teleport to Medkit",
+  Desc = "Take yourself.",
+  Callback = function()
+    local itemRoot = workspace.Map.Ingame.Map.Medkit.ItemRoot
+    localPlayer.Character.HumanoidRootPart.CFrame = itemRoot.CFrame
+  end,
+})
+mainTab:Button({
+  Title = "Teleport to Bloxy Cola",
+  Desc = "Take yourself.",
+  Callback = function()
+    fakeloxy = workspace.Map.Ingame.Map.BloxyCola.ItemRoot
+    localPlayer.Character.HumanoidRootPart.CFrame = fakeloxy.CFrame
+  end,
+})
+
+miscTab:Section({ Title = "Achievements" })
+miscTab:Paragraph({
+  Title = "Unlock Achievements.",
+  Desc = "if you want to clicker unlock Achievements all.",
+})
+miscTab:Button({
+  Title = "Unlocked Achievements all",
+  Desc = "unlocked everything.",
+  Callback = function()
+    localPlayer.PlayerData.Achievements.General.SurvivorWins1.Value = "9999"
+    localPlayer.PlayerData.Achievements.General.SurvivorWins2.Value = "9999"
+    localPlayer.PlayerData.Achievements.General.SurvivorWins3.Value = "9999"
+    localPlayer.PlayerData.Achievements.General.SurvivorWins4.Value = "9999"
+    localPlayer.PlayerData.Achievements.General.SurvivorWins5.Value = "9999"
+
+    print("inf level")
+
+    localPlayer.PlayerData.Achievements.General.KillerWins1.Value = "9999"
+    localPlayer.PlayerData.Achievements.General.KillerWins2.Value = "9999"
+    localPlayer.PlayerData.Achievements.General.KillerWins3.Value = "9999"
+    localPlayer.PlayerData.Achievements.General.KillerWins4.Value = "9999"
+    localPlayer.PlayerData.Achievements.General.KillerWins5.Value = "9999"
+
+    print("inf level")
+
+    for _, value9 in pairs(localPlayer.PlayerData.Achievements.Challenges:GetDescendants()) do
+      if value9.Name then
+        value9.Value = true
+      end
+    end
+
+    print("unknowj")
+
+    for _, value10 in pairs(localPlayer.PlayerData.Achievements.Fun:GetDescendants()) do
+      if value10.Name then
+        value10.Value = true
+      end
+    end
+
+    print("unknowj")
+
+    for _, value11 in pairs(localPlayer.PlayerData.Achievements.KillerSpecific:GetDescendants()) do
+      if value11.Name then
+        value11.Value = true
+      end
+    end
+
+    print("unknowj")
+
+    for _, value12 in pairs(
+      localPlayer.PlayerData.Achievements.SurvivorSpecific:GetDescendants()
+    ) do
+      if value12.Name then
+        value12.Value = true
+      end
+    end
+
+    print("unknowj")
+
+    for _, value13 in pairs(localPlayer.PlayerData.Achievements.Completionist:GetDescendants()) do
+      if value13.Name then
+        value13.Value = 99999
+      end
+    end
+
+    print("unknowj")
+
+    for _, value14 in pairs(localPlayer
+      .PlayerData.Achievements.SurvivorMilestones:GetDescendants()) do
+      if value14.Name then
+        value14.Value = 99999
+      end
+    end
+
+    print("unknowj")
+
+    for _, value15 in pairs(
+      localPlayer.PlayerData.Achievements.KillerMilestones:GetDescendants()
+    ) do
+      if value15.Name then
+        value15.Value = 99999
+      end
+    end
+
+    print("unknowj")
+  end,
+})
+miscTab:Divider()
+miscTab:Button({
+  Title = "Infinite Win Survivor all",
+  Desc = "Make Level Win Survivor to been infinite.",
+  Callback = function()
+    localPlayer.PlayerData.Achievements.General.SurvivorWins1.Value = "9999"
+    localPlayer.PlayerData.Achievements.General.SurvivorWins2.Value = "9999"
+    localPlayer.PlayerData.Achievements.General.SurvivorWins3.Value = "9999"
+    localPlayer.PlayerData.Achievements.General.SurvivorWins4.Value = "9999"
+    localPlayer.PlayerData.Achievements.General.SurvivorWins5.Value = "9999"
+
+    print("inf level")
+  end,
+})
+miscTab:Button({
+  Title = "Infinite Win Killers all",
+  Desc = "Make Level Win Killers to been infinite.",
+  Callback = function()
+    localPlayer.PlayerData.Achievements.General.KillerWins1.Value = "9999"
+    localPlayer.PlayerData.Achievements.General.KillerWins2.Value = "9999"
+    localPlayer.PlayerData.Achievements.General.KillerWins3.Value = "9999"
+    localPlayer.PlayerData.Achievements.General.KillerWins4.Value = "9999"
+    localPlayer.PlayerData.Achievements.General.KillerWins5.Value = "9999"
+
+    print("inf level")
+  end,
+})
+miscTab:Divider()
+miscTab:Button({
+  Title = "Unlocked Challenges Survivor all",
+  Desc = "Make Unlock Challenges.",
+  Callback = function()
+    for _, value16 in pairs(localPlayer.PlayerData.Achievements.Challenges:GetDescendants()) do
+      if value16.Name then
+        value16.Value = true
+      end
+    end
+
+    print("unknowj")
+  end,
+})
+miscTab:Divider()
+miscTab:Button({
+  Title = "Unlocked Survivor Specifie all",
+  Desc = "Make Unlock all.",
+  Callback = function()
+    for _, value17 in pairs(
+      localPlayer.PlayerData.Achievements.SurvivorSpecific:GetDescendants()
+    ) do
+      if value17.Name then
+        value17.Value = true
+      end
+    end
+
+    print("unknowj")
+  end,
+})
+miscTab:Button({
+  Title = "Unlocked Killer Specifie all",
+  Desc = "Make Unlock all.",
+  Callback = function()
+    for _, value18 in pairs(localPlayer.PlayerData.Achievements.KillerSpecific:GetDescendants()) do
+      if value18.Name then
+        value18.Value = true
+      end
+    end
+
+    print("unknowj")
+  end,
+})
+miscTab:Divider()
+miscTab:Button({
+  Title = "Unlocked Fun all",
+  Desc = "Make Unlock all.",
+  Callback = function()
+    for _, value19 in pairs(localPlayer.PlayerData.Achievements.Fun:GetDescendants()) do
+      if value19.Name then
+        value19.Value = true
+      end
+    end
+
+    print("unknowj")
+  end,
+})
+miscTab:Divider()
+miscTab:Button({
+  Title = "Unlocked Completionist all",
+  Desc = "Make Unlock all.",
+  Callback = function()
+    for _, value20 in pairs(localPlayer.PlayerData.Achievements.Completionist:GetDescendants()) do
+      if value20.Name then
+        value20.Value = 9999
+      end
+    end
+
+    print("unknowj")
+  end,
+})
+miscTab:Divider()
+miscTab:Button({
+  Title = "Infinite Level Survivor Milestones all",
+  Desc = "Make Unlock all.",
+  Callback = function()
+    for _, value21 in pairs(localPlayer
+      .PlayerData.Achievements.SurvivorsMilestones:GetDescendants()) do
+      if value21.Name then
+        value21.Value = 9999
+      end
+    end
+
+    print("unknowj")
+  end,
+})
+miscTab:Button({
+  Title = "Infinite Level Killer Milestones all",
+  Desc = "Make Unlock all.",
+  Callback = function()
+    for _, value22 in pairs(localPlayer
+      .PlayerData.Achievements.KillersMilestones:GetDescendants()) do
+      if value22.Name then
+        value22.Value = 9999
+      end
+    end
+
+    print("unknowj")
+  end,
+})
+miscTab:Section({ Title = "Others" })
+miscTab:Button({
+  Title = "Infinite Level Survivor",
+  Desc = "make infinite Level survivor.",
+  Callback = function()
+    for _, value23 in pairs(localPlayer.PlayerData.Stats.SurvivorStats:GetDescendants()) do
+      if value23.Name then
+        value23.Value = 9999
+      end
+    end
+
+    print("unknowj")
+  end,
+})
+miscTab:Button({
+  Title = "Infinite Level Killer",
+  Desc = "make infinite Level killer.",
+  Callback = function()
+    for _, value24 in pairs(localPlayer.PlayerData.Stats.KillerStats:GetDescendants()) do
+      if value24.Name then
+        value24.Value = 9999
+      end
+    end
+
+    print("unknowj")
+  end,
+})
+miscTab:Button({
+  Title = "Infinite Level Currency",
+  Desc = "make infinite Level currency.",
+  Callback = function()
+    for _, value25 in pairs(localPlayer.PlayerData.Stats.Currency:GetDescendants()) do
+      if value25.Name then
+        value25.Value = 9999999
+      end
+    end
+
+    print("unknowj")
+  end,
+})
+miscTab:Button({
+  Title = "Infinite Level General",
+  Desc = "make infinite Level general.",
+  Callback = function()
+    while wait() do
+      for _, value26 in pairs(localPlayer.PlayerData.Stats.General:GetDescendants()) do
+        if value26.Name then
+          value26.Value = 9999999999999
+        end
+      end
+    end
+
+    print("unknowj")
+  end,
+})
+
+generatorTab:Section({ Title = "Instant Generator" })
+generatorTab:Paragraph({
+  Title = "Instant Generator",
+  Desc = "only slow, if you clicker likes fast, you got a kicked.",
+})
+generatorTab:Button({
+  Title = "Instant Generator",
+  Desc = "instant to generator.",
+  Callback = function()
+    for _, value27 in pairs(workspaceService.Map.Ingame.Map:GetChildren()) do
+      if value27.name == "Generator" then
+        value27:WaitForChild("Remotes"):WaitForChild("RE"):FireServer()
+      end
+    end
+  end,
+})
+generatorTab:Keybind({
+  Title = "Instant Generator solvet",
+  Desc = "instant to solvet",
+  Key = "H",
+  Callback = function()
+    for _, value28 in pairs(workspaceService.Map.Ingame.Map:GetChildren()) do
+      if value28.name == "Generator" then
+        value28:WaitForChild("Remotes"):WaitForChild("RE"):FireServer()
+      end
+    end
+  end,
+})
+generatorTab:Section({ Title = "Required Generator" })
+generatorTab:Paragraph({
+  Title = "Required Generator",
+  Desc = "do not slider 0 - 4.9, you get kicked, only 5 - 15 can with no kicked.",
+})
+generatorTab:Slider({
+  Title = "Required Generator",
+  Value = { Min = 0, Max = 15, Default = 10 },
+  Callback = function(value29) gay = value29 end,
+})
+
+local delayGuest1337
+
+generatorTab:Toggle({
+  Title = "Auto Generator",
+  Desc = "Auto to required generator.",
+  Callback = function(value30)
+    local live = {}
+
+    while value30 do
+      task.wait(gay)
+
+      for _, value31 in pairs(workspaceService.Map.Ingame.Map:GetChildren()) do
+        if value31.Name == "Generator" then
+          if not live[value31] then
+            live[value31] = true
+            value31:WaitForChild("Remotes"):WaitForChild("RE"):FireServer()
+            task.delay(delayGuest1337, function() live[value31] = nil end)
+          end
+        end
+      end
+    end
+  end,
+})
+generatorTab:Divider()
+generatorTab:Toggle({
+  Title = "Auto Generator 5s",
+  Desc = "Auto to required generator 5s.",
+  Callback = function(value32)
+    local live2 = {}
+
+    while value32 do
+      task.wait(5)
+
+      for _, value33 in pairs(workspaceService.Map.Ingame.Map:GetChildren()) do
+        if value33.Name == "Generator" then
+          if not live2[value33] then
+            live2[value33] = true
+            value33:WaitForChild("Remotes"):WaitForChild("RE"):FireServer()
+            task.delay(delayGuest1337, function() live2[value33] = nil end)
+          end
+        end
+      end
+    end
+  end,
+})
+generatorTab:Toggle({
+  Title = "Auto Generator 10s",
+  Desc = "Auto to required generator 10s.",
+  Callback = function(value34)
+    local live3 = {}
+
+    while value34 do
+      task.wait(10)
+
+      for _, value35 in pairs(workspaceService.Map.Ingame.Map:GetChildren()) do
+        if value35.Name == "Generator" then
+          if not live3[value35] then
+            live3[value35] = true
+            value35:WaitForChild("Remotes"):WaitForChild("RE"):FireServer()
+            task.delay(delayGuest1337, function() live3[value35] = nil end)
+          end
+        end
+      end
+    end
+  end,
+})
+generatorTab:Toggle({
+  Title = "Auto Generator 15s",
+  Desc = "Auto to required generator 15s.",
+  Callback = function(value36)
+    local live4 = {}
+
+    while value36 do
+      task.wait(15)
+
+      for _, value37 in pairs(workspaceService.Map.Ingame.Map:GetChildren()) do
+        if value37.Name == "Generator" then
+          if not live4[value37] then
+            live4[value37] = true
+            value37:WaitForChild("Remotes"):WaitForChild("RE"):FireServer()
+            task.delay(delayGuest1337, function() live4[value37] = nil end)
+          end
+        end
+      end
+    end
+  end,
+})
+
+mainTab:Section({ Title = "Animation" })
+mainTab:Paragraph({
+  Title = "Emote Animation",
+  Desc = "I been Coming soon to make all emote, anti paid.",
+})
+mainTab:Dropdown({
+  Title = "Select Animation",
+  Values = {
+    "Hakari Dance", "Lag Train (New Emotes)", "Po-Ppi-po (New Emotes)",
+    "Dance Alone (New Emotes)", "Wait", "Wave", "Miss Out Quiet (Outdated)", "Shucks",
+    "[OLD] Hakari Dance", "Jumpstyle", "Sukuna", "Hotdog", "Chicken Dance", "Eggrolled",
+    "Silly", "Pop Dance",
+  },
+  SearchBarEnabled = true,
+  Value = "Hakari Dance",
+  Callback = function(value38) abc = value38 end,
+})
+mainTab:Toggle({
+  Title = "Start/Stop Animation",
+  Desc = "Make you're dance with free emote.",
+  Callback = function(value39)
+    local v15, bodyVelocity
+
+    if abc == "Hakari Dance" then
+      local character = localPlayer.Character or localPlayer.CharacterAdded:Wait()
+      v15 = character:WaitForChild("Humanoid")
+      local humanoidRootPart = character:WaitForChild("HumanoidRootPart")
+
+      if value39 then
+        v15.PlatformStand = true
+        v15.JumpPower = 0
+
+        bodyVelocity = Instance.new("BodyVelocity")
+        bodyVelocity.MaxForce = Vector3.new(100000, 100000, 100000)
+        bodyVelocity.Velocity = Vector3.zero
+        bodyVelocity.Parent = humanoidRootPart
+
+        local animation = Instance.new("Animation")
+        animation.AnimationId = "rbxassetid://138019937280193"
+
+        local loadAnimation = v15:LoadAnimation(animation)
+        loadAnimation:Play()
+
+        local sound = Instance.new("Sound")
+        sound.SoundId = "rbxassetid://109474987384441"
+        sound.Parent = humanoidRootPart
+        sound.Volume = 1
+        sound.Looped = true
+        sound:Play()
+
+        local playerEmoteVFX = replicatedStorage
+          .Assets.Emotes.HakariDance.HakariBeamEffect:Clone()
+        playerEmoteVFX.Name = "PlayerEmoteVFX"
+        playerEmoteVFX.CFrame = character.PrimaryPart.CFrame * CFrame.new(0, -1, -0.3)
+        playerEmoteVFX.WeldConstraint.Part0 = character.PrimaryPart
+        playerEmoteVFX.WeldConstraint.Part1 = playerEmoteVFX
+        playerEmoteVFX.Parent = character
+        playerEmoteVFX.CanCollide = false
+
+        replicatedStorage:WaitForChild("Modules")
+          :WaitForChild("Network"):WaitForChild("RemoteEvent"):FireServer(unpack({
+          "PlayEmote", "Animations", "HakariDance",
+        }))
+        loadAnimation.Stopped:Connect(function()
+          v15.PlatformStand = false
+
+          if bodyVelocity and bodyVelocity.Parent then
+            bodyVelocity:Destroy()
+          end
+        end)
+      else
+        v15.PlatformStand = false
+        v15.JumpPower = 0
+
+        local bodyVelocity2 = humanoidRootPart:FindFirstChildOfClass("BodyVelocity")
+
+        if bodyVelocity2 then
+          bodyVelocity2:Destroy()
+        end
+
+        local sound2 = humanoidRootPart:FindFirstChildOfClass("Sound")
+
+        if sound2 then
+          sound2:Stop()
+          sound2:Destroy()
+        end
+
+        local playerEmoteVFX2 = character:FindFirstChild("PlayerEmoteVFX")
+
+        if playerEmoteVFX2 then
+          playerEmoteVFX2:Destroy()
+        end
+
+        for _, value40 in ipairs(v15:GetPlayingAnimationTracks()) do
+          if value40.Animation.AnimationId == "rbxassetid://138019937280193" then
+            value40:Stop()
+          end
+        end
+      end
+    end
+
+    local v16, bodyVelocity3
+
+    if abc == "Po-Ppi-Po" then
+      local character2 = localPlayer.Character
+
+      local v17 = character2
+      v17 = character2 or localPlayer.CharacterAdded:Wait()
+
+      v16 = v17:WaitForChild("Humanoid")
+      local humanoidRootPart2 = v17:WaitForChild("HumanoidRootPart")
+
+      if value39 then
+        v16.PlatformStand = true
+        v16.JumpPower = 0
+
+        bodyVelocity3 = Instance.new("BodyVelocity")
+        bodyVelocity3.MaxForce = Vector3.new(100000, 100000, 100000)
+        bodyVelocity3.Velocity = Vector3.zero
+        bodyVelocity3.Parent = humanoidRootPart2
+
+        local animation2 = Instance.new("Animation")
+        animation2.AnimationId = "rbxassetid://138019937280193"
+
+        local loadAnimation2 = v16:LoadAnimation(animation2)
+        loadAnimation2:Play()
+
+        local sound3 = Instance.new("Sound")
+        sound3.SoundId = "rbxassetid://88477898725659"
+        sound3.Parent = humanoidRootPart2
+        sound3.Volume = 1
+        sound3.Looped = true
+        sound3:Play()
+
+        local playerEmoteVFX3 = replicatedStorage
+          .Assets.Emotes.HakariDance.HakariBeamEffect:Clone()
+        playerEmoteVFX3.Name = "PlayerEmoteVFX"
+        playerEmoteVFX3.CFrame = v17.PrimaryPart.CFrame * CFrame.new(0, -1, -0.3)
+        playerEmoteVFX3.WeldConstraint.Part0 = v17.PrimaryPart
+        playerEmoteVFX3.WeldConstraint.Part1 = playerEmoteVFX3
+        playerEmoteVFX3.Parent = v17
+        playerEmoteVFX3.CanCollide = false
+
+        replicatedStorage:WaitForChild("Modules")
+          :WaitForChild("Network"):WaitForChild("RemoteEvent"):FireServer(unpack({
+          "PlayEmote", "Animations", "HakariDance",
+        }))
+        loadAnimation2.Stopped:Connect(function()
+          v16.PlatformStand = false
+
+          if bodyVelocity3 and bodyVelocity3.Parent then
+            bodyVelocity3:Destroy()
+          end
+        end)
+      else
+        v16.PlatformStand = false
+        v16.JumpPower = 0
+
+        local bodyVelocity4 = humanoidRootPart2:FindFirstChildOfClass("BodyVelocity")
+
+        if bodyVelocity4 then
+          bodyVelocity4:Destroy()
+        end
+
+        local sound4 = humanoidRootPart2:FindFirstChildOfClass("Sound")
+
+        if sound4 then
+          sound4:Stop()
+          sound4:Destroy()
+        end
+
+        local playerEmoteVFX4 = v17:FindFirstChild("PlayerEmoteVFX")
+
+        if playerEmoteVFX4 then
+          playerEmoteVFX4:Destroy()
+        end
+
+        for _, value41 in ipairs(v16:GetPlayingAnimationTracks()) do
+          if value41.Animation.AnimationId == "rbxassetid://138019937280193" then
+            value41:Stop()
+          end
+        end
+      end
+    end
+
+    local v18, bodyVelocity5
+
+    if abc == "[OLD] Hakari Dance" then
+      local character3 = localPlayer.Character
+
+      local v19 = character3
+      v19 = character3 or localPlayer.CharacterAdded:Wait()
+
+      v18 = v19:WaitForChild("Humanoid")
+      local humanoidRootPart3 = v19:WaitForChild("HumanoidRootPart")
+
+      if value39 then
+        v18.PlatformStand = true
+        v18.JumpPower = 0
+
+        bodyVelocity5 = Instance.new("BodyVelocity")
+        bodyVelocity5.MaxForce = Vector3.new(100000, 100000, 100000)
+        bodyVelocity5.Velocity = Vector3.zero
+        bodyVelocity5.Parent = humanoidRootPart3
+
+        local animation3 = Instance.new("Animation")
+        animation3.AnimationId = "rbxassetid://138019937280193"
+
+        local loadAnimation3 = v18:LoadAnimation(animation3)
+        loadAnimation3:Play()
+
+        local sound5 = Instance.new("Sound")
+        sound5.SoundId = "rbxassetid://88477898725659"
+        sound5.Parent = humanoidRootPart3
+        sound5.Volume = 1
+        sound5.Looped = true
+        sound5:Play()
+
+        local playerEmoteVFX5 = replicatedStorage
+          .Assets.Emotes.HakariDance.HakariBeamEffect:Clone()
+        playerEmoteVFX5.Name = "PlayerEmoteVFX"
+        playerEmoteVFX5.CFrame = v19.PrimaryPart.CFrame * CFrame.new(0, -1, -0.3)
+        playerEmoteVFX5.WeldConstraint.Part0 = v19.PrimaryPart
+        playerEmoteVFX5.WeldConstraint.Part1 = playerEmoteVFX5
+        playerEmoteVFX5.Parent = v19
+        playerEmoteVFX5.CanCollide = false
+
+        replicatedStorage:WaitForChild("Modules")
+          :WaitForChild("Network"):WaitForChild("RemoteEvent"):FireServer(unpack({
+          "PlayEmote", "Animations", "HakariDance",
+        }))
+        loadAnimation3.Stopped:Connect(function()
+          v18.PlatformStand = false
+
+          if bodyVelocity5 and bodyVelocity5.Parent then
+            bodyVelocity5:Destroy()
+          end
+        end)
+      else
+        v18.PlatformStand = false
+        v18.JumpPower = 0
+
+        local bodyVelocity6 = humanoidRootPart3:FindFirstChildOfClass("BodyVelocity")
+
+        if bodyVelocity6 then
+          bodyVelocity6:Destroy()
+        end
+
+        local sound6 = humanoidRootPart3:FindFirstChildOfClass("Sound")
+
+        if sound6 then
+          sound6:Stop()
+          sound6:Destroy()
+        end
+
+        local playerEmoteVFX6 = v19:FindFirstChild("PlayerEmoteVFX")
+
+        if playerEmoteVFX6 then
+          playerEmoteVFX6:Destroy()
+        end
+
+        for _, value42 in ipairs(v18:GetPlayingAnimationTracks()) do
+          if value42.Animation.AnimationId == "rbxassetid://138019937280193" then
+            value42:Stop()
+          end
+        end
+      end
+    end
+
+    local v20, bodyVelocity7
+
+    if abc == "Sukuna" then
+      local character4 = localPlayer.Character
+
+      local v21 = character4
+      v21 = character4 or localPlayer.CharacterAdded:Wait()
+
+      v20 = v21:WaitForChild("Humanoid")
+      local humanoidRootPart4 = v21:WaitForChild("HumanoidRootPart")
+
+      if value39 then
+        v20.PlatformStand = true
+        v20.JumpPower = 0
+
+        bodyVelocity7 = Instance.new("BodyVelocity")
+        bodyVelocity7.MaxForce = Vector3.new(100000, 100000, 100000)
+        bodyVelocity7.Velocity = Vector3.zero
+        bodyVelocity7.Parent = humanoidRootPart4
+
+        local animation4 = Instance.new("Animation")
+        animation4.AnimationId = "rbxassetid://112276030300130"
+
+        local loadAnimation4 = v20:LoadAnimation(animation4)
+        loadAnimation4:Play()
+
+        local sound7 = Instance.new("Sound")
+        sound7.SoundId = "rbxassetid://137906124003434"
+        sound7.Parent = humanoidRootPart4
+        sound7.Volume = 1
+        sound7.Looped = true
+        sound7:Play()
+
+        local playerEmoteVFX7 = replicatedStorage.Assets.Emotes.Sukuna.DismantleFX:Clone()
+        playerEmoteVFX7.Name = "PlayerEmoteVFX"
+        playerEmoteVFX7.CFrame = v21.PrimaryPart.CFrame * CFrame.new(0, -1, -0.3)
+        playerEmoteVFX7.WeldConstraint.Part0 = v21.PrimaryPart
+        playerEmoteVFX7.WeldConstraint.Part1 = playerEmoteVFX7
+        playerEmoteVFX7.Parent = v21
+        playerEmoteVFX7.CanCollide = false
+
+        replicatedStorage:WaitForChild("Modules")
+          :WaitForChild("Network"):WaitForChild("RemoteEvent"):FireServer(unpack({
+          "PlayEmote", "Animations", "Sukuna",
+        }))
+        loadAnimation4.Stopped:Connect(function()
+          v20.PlatformStand = false
+
+          if bodyVelocity7 and bodyVelocity7.Parent then
+            bodyVelocity7:Destroy()
+          end
+        end)
+      else
+        v20.PlatformStand = false
+        v20.JumpPower = 0
+
+        local bodyVelocity8 = humanoidRootPart4:FindFirstChildOfClass("BodyVelocity")
+
+        if bodyVelocity8 then
+          bodyVelocity8:Destroy()
+        end
+
+        local sound8 = humanoidRootPart4:FindFirstChildOfClass("Sound")
+
+        if sound8 then
+          sound8:Stop()
+          sound8:Destroy()
+        end
+
+        local playerEmoteVFX8 = v21:FindFirstChild("PlayerEmoteVFX")
+
+        if playerEmoteVFX8 then
+          playerEmoteVFX8:Destroy()
+        end
+
+        for _, value43 in ipairs(v20:GetPlayingAnimationTracks()) do
+          if value43.Animation.AnimationId == "rbxassetid://112276030300130" then
+            value43:Stop()
+          end
+        end
+      end
+    end
+
+    local v22, bodyVelocity9
+
+    if abc == "Hotdog" then
+      local character5 = localPlayer.Character
+
+      local v23 = character5
+      v23 = character5 or localPlayer.CharacterAdded:Wait()
+
+      v22 = v23:WaitForChild("Humanoid")
+      local humanoidRootPart5 = v23:WaitForChild("HumanoidRootPart")
+
+      if value39 then
+        v22.PlatformStand = true
+        v22.JumpPower = 0
+
+        bodyVelocity9 = Instance.new("BodyVelocity")
+        bodyVelocity9.MaxForce = Vector3.new(100000, 100000, 100000)
+        bodyVelocity9.Velocity = Vector3.zero
+        bodyVelocity9.Parent = humanoidRootPart5
+
+        local animation5 = Instance.new("Animation")
+        animation5.AnimationId = "rbxassetid://70533211127594"
+
+        local loadAnimation5 = v22:LoadAnimation(animation5)
+        loadAnimation5:Play()
+
+        local sound9 = Instance.new("Sound")
+        sound9.SoundId = "rbxassetid://75226719036096"
+        sound9.Parent = humanoidRootPart5
+        sound9.Volume = 1
+        sound9.Looped = true
+        sound9:Play()
+
+        replicatedStorage:WaitForChild("Modules")
+          :WaitForChild("Network"):WaitForChild("RemoteEvent"):FireServer(unpack({
+          "PlayEmote", "Animations", "Jumpstyle",
+        }))
+        loadAnimation5.Stopped:Connect(function()
+          v22.PlatformStand = false
+
+          if bodyVelocity9 and bodyVelocity9.Parent then
+            bodyVelocity9:Destroy()
+          end
+        end)
+      else
+        v22.PlatformStand = false
+        v22.JumpPower = 0
+
+        local bodyVelocity10 = humanoidRootPart5:FindFirstChildOfClass("BodyVelocity")
+
+        if bodyVelocity10 then
+          bodyVelocity10:Destroy()
+        end
+
+        local sound10 = humanoidRootPart5:FindFirstChildOfClass("Sound")
+
+        if sound10 then
+          sound10:Stop()
+          sound10:Destroy()
+        end
+
+        for _, value44 in ipairs(v22:GetPlayingAnimationTracks()) do
+          if value44.Animation.AnimationId == "rbxassetid://70533211127594" then
+            value44:Stop()
+          end
+        end
+      end
+    end
+
+    local v24, bodyVelocity11
+
+    if abc == "Chicken Dance" then
+      local character6 = localPlayer.Character
+
+      local v25 = character6
+      v25 = character6 or localPlayer.CharacterAdded:Wait()
+
+      v24 = v25:WaitForChild("Humanoid")
+      local humanoidRootPart6 = v25:WaitForChild("HumanoidRootPart")
+
+      if value39 then
+        v24.PlatformStand = true
+        v24.JumpPower = 0
+
+        bodyVelocity11 = Instance.new("BodyVelocity")
+        bodyVelocity11.MaxForce = Vector3.new(100000, 100000, 100000)
+        bodyVelocity11.Velocity = Vector3.zero
+        bodyVelocity11.Parent = humanoidRootPart6
+
+        local animation6 = Instance.new("Animation")
+        animation6.AnimationId = "rbxassetid://135702316328204"
+
+        local loadAnimation6 = v24:LoadAnimation(animation6)
+        loadAnimation6:Play()
+
+        local sound11 = Instance.new("Sound")
+        sound11.SoundId = "rbxassetid://104235713087821"
+        sound11.Parent = humanoidRootPart6
+        sound11.Volume = 1
+        sound11.Looped = true
+        sound11:Play()
+
+        replicatedStorage:WaitForChild("Modules")
+          :WaitForChild("Network"):WaitForChild("RemoteEvent"):FireServer(unpack({
+          "PlayEmote", "Animations", "Chicken",
+        }))
+        loadAnimation6.Stopped:Connect(function()
+          v24.PlatformStand = false
+
+          if bodyVelocity11 and bodyVelocity11.Parent then
+            bodyVelocity11:Destroy()
+          end
+        end)
+      else
+        v24.PlatformStand = false
+        v24.JumpPower = 0
+
+        local bodyVelocity12 = humanoidRootPart6:FindFirstChildOfClass("BodyVelocity")
+
+        if bodyVelocity12 then
+          bodyVelocity12:Destroy()
+        end
+
+        local sound12 = humanoidRootPart6:FindFirstChildOfClass("Sound")
+
+        if sound12 then
+          sound12:Stop()
+          sound12:Destroy()
+        end
+
+        for _, value45 in ipairs(v24:GetPlayingAnimationTracks()) do
+          if value45.Animation.AnimationId == "rbxassetid://135702316328204" then
+            value45:Stop()
+          end
+        end
+      end
+    end
+
+    local v26, bodyVelocity13
+
+    if abc == "Eggrolled" then
+      local character7 = localPlayer.Character
+
+      local v27 = character7
+      v27 = character7 or localPlayer.CharacterAdded:Wait()
+
+      v26 = v27:WaitForChild("Humanoid")
+      local humanoidRootPart7 = v27:WaitForChild("HumanoidRootPart")
+
+      if value39 then
+        v26.PlatformStand = true
+        v26.JumpPower = 0
+
+        bodyVelocity13 = Instance.new("BodyVelocity")
+        bodyVelocity13.MaxForce = Vector3.new(100000, 100000, 100000)
+        bodyVelocity13.Velocity = Vector3.zero
+        bodyVelocity13.Parent = humanoidRootPart7
+
+        local animation7 = Instance.new("Animation")
+        animation7.AnimationId = "rbxassetid://93910549909381"
+
+        local loadAnimation7 = v26:LoadAnimation(animation7)
+        loadAnimation7:Play()
+
+        local sound13 = Instance.new("Sound")
+        sound13.SoundId = "rbxassetid://131274843582926"
+        sound13.Parent = humanoidRootPart7
+        sound13.Volume = 1
+        sound13.Looped = true
+        sound13:Play()
+
+        replicatedStorage:WaitForChild("Modules")
+          :WaitForChild("Network"):WaitForChild("RemoteEvent"):FireServer(unpack({
+          "PlayEmote", "Animations", "Eggrolled",
+        }))
+        loadAnimation7.Stopped:Connect(function()
+          v26.PlatformStand = false
+
+          if bodyVelocity13 and bodyVelocity13.Parent then
+            bodyVelocity13:Destroy()
+          end
+        end)
+      else
+        v26.PlatformStand = false
+        v26.JumpPower = 0
+
+        local bodyVelocity14 = humanoidRootPart7:FindFirstChildOfClass("BodyVelocity")
+
+        if bodyVelocity14 then
+          bodyVelocity14:Destroy()
+        end
+
+        local sound14 = humanoidRootPart7:FindFirstChildOfClass("Sound")
+
+        if sound14 then
+          sound14:Stop()
+          sound14:Destroy()
+        end
+
+        for _, value46 in ipairs(v26:GetPlayingAnimationTracks()) do
+          if value46.Animation.AnimationId == "rbxassetid://93910549909381" then
+            value46:Stop()
+          end
+        end
+      end
+    end
+
+    local v28, bodyVelocity15
+
+    if abc == "Pop Dance" then
+      local character8 = localPlayer.Character
+
+      local v29 = character8
+      v29 = character8 or localPlayer.CharacterAdded:Wait()
+
+      v28 = v29:WaitForChild("Humanoid")
+      local humanoidRootPart8 = v29:WaitForChild("HumanoidRootPart")
+
+      if value39 then
+        v28.PlatformStand = true
+        v28.JumpPower = 0
+
+        bodyVelocity15 = Instance.new("BodyVelocity")
+        bodyVelocity15.MaxForce = Vector3.new(100000, 100000, 100000)
+        bodyVelocity15.Velocity = Vector3.zero
+        bodyVelocity15.Parent = humanoidRootPart8
+
+        local animation8 = Instance.new("Animation")
+        animation8.AnimationId = "rbxassetid://119907842673039"
+
+        local loadAnimation8 = v28:LoadAnimation(animation8)
+        loadAnimation8:Play()
+
+        local sound15 = Instance.new("Sound")
+        sound15.SoundId = "rbxassetid://108553856293180"
+        sound15.Parent = humanoidRootPart8
+        sound15.Volume = 1
+        sound15.Looped = true
+        sound15:Play()
+
+        replicatedStorage:WaitForChild("Modules")
+          :WaitForChild("Network"):WaitForChild("RemoteEvent"):FireServer(unpack({
+          "PlayEmote", "Animations", "PopDance",
+        }))
+        loadAnimation8.Stopped:Connect(function()
+          v28.PlatformStand = false
+
+          if bodyVelocity15 and bodyVelocity15.Parent then
+            bodyVelocity15:Destroy()
+          end
+        end)
+      else
+        v28.PlatformStand = false
+        v28.JumpPower = 0
+
+        local bodyVelocity16 = humanoidRootPart8:FindFirstChildOfClass("BodyVelocity")
+
+        if bodyVelocity16 then
+          bodyVelocity16:Destroy()
+        end
+
+        local sound16 = humanoidRootPart8:FindFirstChildOfClass("Sound")
+
+        if sound16 then
+          sound16:Stop()
+          sound16:Destroy()
+        end
+
+        for _, value47 in ipairs(v28:GetPlayingAnimationTracks()) do
+          if value47.Animation.AnimationId == "rbxassetid://119907842673039" then
+            value47:Stop()
+          end
+        end
+      end
+    end
+
+    local v30, bodyVelocity17
+
+    if abc == "Silly" then
+      local character9 = localPlayer.Character
+
+      local v31 = character9
+      v31 = character9 or localPlayer.CharacterAdded:Wait()
+
+      v30 = v31:WaitForChild("Humanoid")
+      local humanoidRootPart9 = v31:WaitForChild("HumanoidRootPart")
+
+      if value39 then
+        v30.PlatformStand = true
+        v30.JumpPower = 0
+
+        bodyVelocity17 = Instance.new("BodyVelocity")
+        bodyVelocity17.MaxForce = Vector3.new(100000, 100000, 100000)
+        bodyVelocity17.Velocity = Vector3.zero
+        bodyVelocity17.Parent = humanoidRootPart9
+
+        local animation9 = Instance.new("Animation")
+        animation9.AnimationId = "rbxassetid://107716765704359"
+
+        local loadAnimation9 = v30:LoadAnimation(animation9)
+        loadAnimation9:Play()
+
+        local sound17 = Instance.new("Sound")
+        sound17.SoundId = "rbxassetid://110142673940576"
+        sound17.Parent = humanoidRootPart9
+        sound17.Volume = 1
+        sound17.Looped = true
+        sound17:Play()
+
+        replicatedStorage:WaitForChild("Modules")
+          :WaitForChild("Network"):WaitForChild("RemoteEvent"):FireServer(unpack({
+          "PlayEmote", "Animations", "Eggrolled",
+        }))
+        loadAnimation9.Stopped:Connect(function()
+          v30.PlatformStand = false
+
+          if bodyVelocity17 and bodyVelocity17.Parent then
+            bodyVelocity17:Destroy()
+          end
+        end)
+      else
+        v30.PlatformStand = false
+        v30.JumpPower = 0
+
+        local bodyVelocity18 = humanoidRootPart9:FindFirstChildOfClass("BodyVelocity")
+
+        if bodyVelocity18 then
+          bodyVelocity18:Destroy()
+        end
+
+        local sound18 = humanoidRootPart9:FindFirstChildOfClass("Sound")
+
+        if sound18 then
+          sound18:Stop()
+          sound18:Destroy()
+        end
+
+        for _, value48 in ipairs(v30:GetPlayingAnimationTracks()) do
+          if value48.Animation.AnimationId == "rbxassetid://107716765704359" then
+            value48:Stop()
+          end
+        end
+      end
+    end
+
+    local v32, bodyVelocity19
+
+    if abc == "Jumpstyle" then
+      local character10 = localPlayer.Character
+
+      local v33 = character10
+      v33 = character10 or localPlayer.CharacterAdded:Wait()
+
+      v32 = v33:WaitForChild("Humanoid")
+      local humanoidRootPart10 = v33:WaitForChild("HumanoidRootPart")
+
+      if value39 then
+        v32.PlatformStand = true
+        v32.JumpPower = 0
+
+        bodyVelocity19 = Instance.new("BodyVelocity")
+        bodyVelocity19.MaxForce = Vector3.new(100000, 100000, 100000)
+        bodyVelocity19.Velocity = Vector3.zero
+        bodyVelocity19.Parent = humanoidRootPart10
+
+        local animation10 = Instance.new("Animation")
+        animation10.AnimationId = "rbxassetid://76148053209080"
+
+        local loadAnimation10 = v32:LoadAnimation(animation10)
+        loadAnimation10:Play()
+
+        local sound19 = Instance.new("Sound")
+        sound19.SoundId = "rbxassetid://95018041323246"
+        sound19.Parent = humanoidRootPart10
+        sound19.Volume = 1
+        sound19.Looped = true
+        sound19:Play()
+
+        replicatedStorage:WaitForChild("Modules")
+          :WaitForChild("Network"):WaitForChild("RemoteEvent"):FireServer(unpack({
+          "PlayEmote", "Animations", "Jumpstyle",
+        }))
+        loadAnimation10.Stopped:Connect(function()
+          v32.PlatformStand = false
+
+          if bodyVelocity19 and bodyVelocity19.Parent then
+            bodyVelocity19:Destroy()
+          end
+        end)
+      else
+        v32.PlatformStand = false
+        v32.JumpPower = 0
+
+        local bodyVelocity20 = humanoidRootPart10:FindFirstChildOfClass("BodyVelocity")
+
+        if bodyVelocity20 then
+          bodyVelocity20:Destroy()
+        end
+
+        local sound20 = humanoidRootPart10:FindFirstChildOfClass("Sound")
+
+        if sound20 then
+          sound20:Stop()
+          sound20:Destroy()
+        end
+
+        for _, value49 in ipairs(v32:GetPlayingAnimationTracks()) do
+          if value49.Animation.AnimationId == "rbxassetid://76148053209080" then
+            value49:Stop()
+          end
+        end
+      end
+    end
+
+    local v34, bodyVelocity21
+
+    if abc == "Lag Train (New Emotes)" then
+      local character11 = localPlayer.Character
+
+      local v35 = character11
+      v35 = character11 or localPlayer.CharacterAdded:Wait()
+
+      v34 = v35:WaitForChild("Humanoid")
+      local humanoidRootPart11 = v35:WaitForChild("HumanoidRootPart")
+
+      if value39 then
+        v34.PlatformStand = true
+        v34.JumpPower = 0
+
+        bodyVelocity21 = Instance.new("BodyVelocity")
+        bodyVelocity21.MaxForce = Vector3.new(100000, 100000, 100000)
+        bodyVelocity21.Velocity = Vector3.zero
+        bodyVelocity21.Parent = humanoidRootPart11
+
+        local animation11 = Instance.new("Animation")
+        animation11.AnimationId = "rbxassetid://102222481833338"
+
+        local loadAnimation11 = v34:LoadAnimation(animation11)
+        loadAnimation11:Play()
+
+        local sound21 = Instance.new("Sound")
+        sound21.SoundId = "rbxassetid://99999025144073"
+        sound21.Parent = humanoidRootPart11
+        sound21.Volume = 1
+        sound21.Looped = true
+        sound21:Play()
+
+        replicatedStorage:WaitForChild("Modules")
+          :WaitForChild("Network"):WaitForChild("RemoteEvent"):FireServer(unpack({
+          "PlayEmote", "Animations", "LagTrain",
+        }))
+        loadAnimation11.Stopped:Connect(function()
+          v34.PlatformStand = false
+
+          if bodyVelocity21 and bodyVelocity21.Parent then
+            bodyVelocity21:Destroy()
+          end
+        end)
+      else
+        v34.PlatformStand = false
+        v34.JumpPower = 0
+
+        local bodyVelocity22 = humanoidRootPart11:FindFirstChildOfClass("BodyVelocity")
+
+        if bodyVelocity22 then
+          bodyVelocity22:Destroy()
+        end
+
+        local sound22 = humanoidRootPart11:FindFirstChildOfClass("Sound")
+
+        if sound22 then
+          sound22:Stop()
+          sound22:Destroy()
+        end
+
+        for _, value50 in ipairs(v34:GetPlayingAnimationTracks()) do
+          if value50.Animation.AnimationId == "rbxassetid://102222481833338" then
+            value50:Stop()
+          end
+        end
+      end
+    end
+
+    local v36, bodyVelocity23
+
+    if abc == "Po-Ppi-po (New Emotes)" then
+      local character12 = localPlayer.Character
+
+      local v37 = character12
+      v37 = character12 or localPlayer.CharacterAdded:Wait()
+
+      v36 = v37:WaitForChild("Humanoid")
+      local humanoidRootPart12 = v37:WaitForChild("HumanoidRootPart")
+
+      if value39 then
+        v36.PlatformStand = true
+        v36.JumpPower = 0
+
+        bodyVelocity23 = Instance.new("BodyVelocity")
+        bodyVelocity23.MaxForce = Vector3.new(100000, 100000, 100000)
+        bodyVelocity23.Velocity = Vector3.zero
+        bodyVelocity23.Parent = humanoidRootPart12
+
+        local animation12 = Instance.new("Animation")
+        animation12.AnimationId = "rbxassetid://121015083880066"
+
+        local loadAnimation12 = v36:LoadAnimation(animation12)
+        loadAnimation12:Play()
+
+        local sound23 = Instance.new("Sound")
+        sound23.SoundId = "rbxassetid://90648332675114"
+        sound23.Parent = humanoidRootPart12
+        sound23.Volume = 1
+        sound23.Looped = true
+        sound23:Play()
+
+        replicatedStorage:WaitForChild("Modules")
+          :WaitForChild("Network"):WaitForChild("RemoteEvent"):FireServer(unpack({
+          "PlayEmote", "Animations", "PoPpiPo",
+        }))
+        loadAnimation12.Stopped:Connect(function()
+          v36.PlatformStand = false
+
+          if bodyVelocity23 and bodyVelocity23.Parent then
+            bodyVelocity23:Destroy()
+          end
+        end)
+      else
+        v36.PlatformStand = false
+        v36.JumpPower = 0
+
+        local bodyVelocity24 = humanoidRootPart12:FindFirstChildOfClass("BodyVelocity")
+
+        if bodyVelocity24 then
+          bodyVelocity24:Destroy()
+        end
+
+        local sound24 = humanoidRootPart12:FindFirstChildOfClass("Sound")
+
+        if sound24 then
+          sound24:Stop()
+          sound24:Destroy()
+        end
+
+        for _, value51 in ipairs(v36:GetPlayingAnimationTracks()) do
+          if value51.Animation.AnimationId == "rbxassetid://121015083880066" then
+            value51:Stop()
+          end
+        end
+      end
+    end
+
+    local v38, bodyVelocity25
+
+    if abc == "Wave" then
+      local character13 = localPlayer.Character
+
+      local v39 = character13
+      v39 = character13 or localPlayer.CharacterAdded:Wait()
+
+      v38 = v39:WaitForChild("Humanoid")
+      local humanoidRootPart13 = v39:WaitForChild("HumanoidRootPart")
+
+      if value39 then
+        v38.PlatformStand = true
+        v38.JumpPower = 0
+
+        bodyVelocity25 = Instance.new("BodyVelocity")
+        bodyVelocity25.MaxForce = Vector3.new(100000, 100000, 100000)
+        bodyVelocity25.Velocity = Vector3.zero
+        bodyVelocity25.Parent = humanoidRootPart13
+
+        local animation13 = Instance.new("Animation")
+        animation13.AnimationId = "rbxassetid://128777973"
+
+        local loadAnimation13 = v38:LoadAnimation(animation13)
+        loadAnimation13:Play()
+
+        local sound25 = Instance.new("Sound")
+        sound25.SoundId = "rbxassetid://154865749"
+        sound25.Parent = humanoidRootPart13
+        sound25.Volume = 1
+        sound25.Looped = false
+        sound25:Play()
+
+        replicatedStorage:WaitForChild("Modules")
+          :WaitForChild("Network"):WaitForChild("RemoteEvent"):FireServer(unpack({
+          "PlayEmote", "Animations", "Wait",
+        }))
+        loadAnimation13.Stopped:Connect(function()
+          v38.PlatformStand = false
+
+          if bodyVelocity25 and bodyVelocity25.Parent then
+            bodyVelocity25:Destroy()
+          end
+        end)
+      else
+        v38.PlatformStand = false
+        v38.JumpPower = 0
+
+        local bodyVelocity26 = humanoidRootPart13:FindFirstChildOfClass("BodyVelocity")
+
+        if bodyVelocity26 then
+          bodyVelocity26:Destroy()
+        end
+
+        local sound26 = humanoidRootPart13:FindFirstChildOfClass("Sound")
+
+        if sound26 then
+          sound26:Stop()
+          sound26:Destroy()
+        end
+
+        for _, value52 in ipairs(v38:GetPlayingAnimationTracks()) do
+          if value52.Animation.AnimationId == "rbxassetid://128777973" then
+            value52:Stop()
+          end
+        end
+      end
+    end
+
+    local v40, bodyVelocity27
+
+    if abc == "Dance Alone (New Emotes)" then
+      local character14 = localPlayer.Character
+
+      local v41 = character14
+      v41 = character14 or localPlayer.CharacterAdded:Wait()
+
+      v40 = v41:WaitForChild("Humanoid")
+      local humanoidRootPart14 = v41:WaitForChild("HumanoidRootPart")
+
+      if value39 then
+        v40.PlatformStand = true
+        v40.JumpPower = 0
+
+        bodyVelocity27 = Instance.new("BodyVelocity")
+        bodyVelocity27.MaxForce = Vector3.new(100000, 100000, 100000)
+        bodyVelocity27.Velocity = Vector3.zero
+        bodyVelocity27.Parent = humanoidRootPart14
+
+        local animation14 = Instance.new("Animation")
+        animation14.AnimationId = "rbxassetid://118913772889490"
+
+        local loadAnimation14 = v40:LoadAnimation(animation14)
+        loadAnimation14:Play()
+
+        local sound27 = Instance.new("Sound")
+        sound27.SoundId = "rbxassetid://128503211488531"
+        sound27.Parent = humanoidRootPart14
+        sound27.Volume = 1
+        sound27.Looped = false
+        sound27:Play()
+
+        replicatedStorage:WaitForChild("Modules")
+          :WaitForChild("Network"):WaitForChild("RemoteEvent"):FireServer(unpack({
+          "PlayEmote", "Animations", "Wait",
+        }))
+        loadAnimation14.Stopped:Connect(function()
+          v40.PlatformStand = false
+
+          if bodyVelocity27 and bodyVelocity27.Parent then
+            bodyVelocity27:Destroy()
+          end
+        end)
+      else
+        v40.PlatformStand = false
+        v40.JumpPower = 0
+
+        local bodyVelocity28 = humanoidRootPart14:FindFirstChildOfClass("BodyVelocity")
+
+        if bodyVelocity28 then
+          bodyVelocity28:Destroy()
+        end
+
+        local sound28 = humanoidRootPart14:FindFirstChildOfClass("Sound")
+
+        if sound28 then
+          sound28:Stop()
+          sound28:Destroy()
+        end
+
+        for _, value53 in ipairs(v40:GetPlayingAnimationTracks()) do
+          if value53.Animation.AnimationId == "rbxassetid://118913772889490" then
+            value53:Stop()
+          end
+        end
+      end
+    end
+
+    local v42, bodyVelocity29
+
+    if abc == "Wait" then
+      local character15 = localPlayer.Character
+
+      local v43 = character15
+      v43 = character15 or localPlayer.CharacterAdded:Wait()
+
+      v42 = v43:WaitForChild("Humanoid")
+      local humanoidRootPart15 = v43:WaitForChild("HumanoidRootPart")
+
+      if value39 then
+        v42.PlatformStand = true
+        v42.JumpPower = 0
+
+        bodyVelocity29 = Instance.new("BodyVelocity")
+        bodyVelocity29.MaxForce = Vector3.new(100000, 100000, 100000)
+        bodyVelocity29.Velocity = Vector3.zero
+        bodyVelocity29.Parent = humanoidRootPart15
+
+        local animation15 = Instance.new("Animation")
+        animation15.AnimationId = "rbxassetid://119813505721636"
+
+        local loadAnimation15 = v42:LoadAnimation(animation15)
+        loadAnimation15:Play()
+
+        local sound29 = Instance.new("Sound")
+        sound29.SoundId = "rbxassetid://123179402505565"
+        sound29.Parent = humanoidRootPart15
+        sound29.Volume = 1
+        sound29.Looped = true
+        sound29:Play()
+
+        replicatedStorage:WaitForChild("Modules")
+          :WaitForChild("Network"):WaitForChild("RemoteEvent"):FireServer(unpack({
+          "PlayEmote", "Animations", "Wait",
+        }))
+        loadAnimation15.Stopped:Connect(function()
+          v42.PlatformStand = false
+
+          if bodyVelocity29 and bodyVelocity29.Parent then
+            bodyVelocity29:Destroy()
+          end
+        end)
+      else
+        v42.PlatformStand = false
+        v42.JumpPower = 0
+
+        local bodyVelocity30 = humanoidRootPart15:FindFirstChildOfClass("BodyVelocity")
+
+        if bodyVelocity30 then
+          bodyVelocity30:Destroy()
+        end
+
+        local sound30 = humanoidRootPart15:FindFirstChildOfClass("Sound")
+
+        if sound30 then
+          sound30:Stop()
+          sound30:Destroy()
+        end
+
+        for _, value54 in ipairs(v42:GetPlayingAnimationTracks()) do
+          if value54.Animation.AnimationId == "rbxassetid://119813505721636" then
+            value54:Stop()
+          end
+        end
+      end
+    end
+
+    local character16, v44, bodyVelocity31
+
+    if abc == "Shucks" then
+      character16 = localPlayer.Character or localPlayer.CharacterAdded:Wait()
+      v44 = character16:WaitForChild("Humanoid")
+      local humanoidRootPart16 = character16:WaitForChild("HumanoidRootPart")
+
+      if value39 then
+        v44.PlatformStand = true
+        v44.JumpPower = 0
+
+        bodyVelocity31 = Instance.new("BodyVelocity")
+        bodyVelocity31.MaxForce = Vector3.new(100000, 100000, 100000)
+        bodyVelocity31.Velocity = Vector3.zero
+        bodyVelocity31.Parent = humanoidRootPart16
+
+        require(replicatedStorage.Assets.Emotes.Shucks).Created({ Character = character16 })
+
+        local animation16 = Instance.new("Animation")
+        animation16.AnimationId = "rbxassetid://74238051754912"
+
+        local loadAnimation16 = v44:LoadAnimation(animation16)
+        loadAnimation16:Play()
+
+        local sound31 = Instance.new("Sound")
+        sound31.SoundId = "rbxassetid://123236721947419"
+        sound31.Parent = humanoidRootPart16
+        sound31.Volume = 0.5
+        sound31.Looped = false
+        sound31:Play()
+
+        replicatedStorage:WaitForChild("Modules")
+          :WaitForChild("Network"):WaitForChild("RemoteEvent"):FireServer(unpack({
+          "PlayEmote", "Animations", "Shucks",
+        }))
+        loadAnimation16.Stopped:Connect(function()
+          v44.PlatformStand = false
+
+          if bodyVelocity31 and bodyVelocity31.Parent then
+            bodyVelocity31:Destroy()
+          end
+
+          local saw = character16:FindFirstChild("Saw")
+
+          if saw then
+            saw:Destroy()
+          end
+
+          local playerEmoteHand = character16:FindFirstChild("PlayerEmoteHand")
+
+          if playerEmoteHand then
+            playerEmoteHand:Destroy()
+          end
+        end)
+      else
+        v44.PlatformStand = false
+        v44.JumpPower = 0
+
+        local saw2 = character16:FindFirstChild("Saw")
+
+        if saw2 then
+          saw2:Destroy()
+        end
+
+        local playerEmoteHand2 = character16:FindFirstChild("PlayerEmoteHand")
+
+        if playerEmoteHand2 then
+          playerEmoteHand2:Destroy()
+        end
+
+        local bodyVelocity32 = humanoidRootPart16:FindFirstChildOfClass("BodyVelocity")
+
+        if bodyVelocity32 then
+          bodyVelocity32:Destroy()
+        end
+
+        local sound32 = humanoidRootPart16:FindFirstChildOfClass("Sound")
+
+        if sound32 then
+          sound32:Stop()
+          sound32:Destroy()
+        end
+
+        for _, value55 in ipairs(v44:GetPlayingAnimationTracks()) do
+          if value55.Animation.AnimationId == "rbxassetid://74238051754912" then
+            value55:Stop()
+          end
+        end
+      end
+    end
+  end,
+})
+mainTab:Keybind({
+  Title = "Start/Stop Animation (Something went wrong)",
+  Desc = "Make you're dance with free emote.",
+  Value = "E",
+  Callback = function(value56)
+    local v45, bodyVelocity33
+
+    if abc == "Hakari Dance" then
+      local character17 = localPlayer.Character or localPlayer.CharacterAdded:Wait()
+      v45 = character17:WaitForChild("Humanoid")
+      local humanoidRootPart17 = character17:WaitForChild("HumanoidRootPart")
+
+      if value56 then
+        v45.PlatformStand = true
+        v45.JumpPower = 0
+
+        bodyVelocity33 = Instance.new("BodyVelocity")
+        bodyVelocity33.MaxForce = Vector3.new(100000, 100000, 100000)
+        bodyVelocity33.Velocity = Vector3.zero
+        bodyVelocity33.Parent = humanoidRootPart17
+
+        local animation17 = Instance.new("Animation")
+        animation17.AnimationId = "rbxassetid://138019937280193"
+
+        local loadAnimation17 = v45:LoadAnimation(animation17)
+        loadAnimation17:Play()
+
+        local sound33 = Instance.new("Sound")
+        sound33.SoundId = "rbxassetid://109474987384441"
+        sound33.Parent = humanoidRootPart17
+        sound33.Volume = 1
+        sound33.Looped = true
+        sound33:Play()
+
+        local playerEmoteVFX9 = replicatedStorage
+          .Assets.Emotes.HakariDance.HakariBeamEffect:Clone()
+        playerEmoteVFX9.Name = "PlayerEmoteVFX"
+        playerEmoteVFX9.CFrame = character17.PrimaryPart.CFrame * CFrame.new(0, -1, -0.3)
+        playerEmoteVFX9.WeldConstraint.Part0 = character17.PrimaryPart
+        playerEmoteVFX9.WeldConstraint.Part1 = playerEmoteVFX9
+        playerEmoteVFX9.Parent = character17
+        playerEmoteVFX9.CanCollide = false
+
+        replicatedStorage:WaitForChild("Modules")
+          :WaitForChild("Network"):WaitForChild("RemoteEvent"):FireServer(unpack({
+          "PlayEmote", "Animations", "HakariDance",
+        }))
+        loadAnimation17.Stopped:Connect(function()
+          v45.PlatformStand = false
+
+          if bodyVelocity33 and bodyVelocity33.Parent then
+            bodyVelocity33:Destroy()
+          end
+        end)
+      else
+        v45.PlatformStand = false
+        v45.JumpPower = 0
+
+        local bodyVelocity34 = humanoidRootPart17:FindFirstChildOfClass("BodyVelocity")
+
+        if bodyVelocity34 then
+          bodyVelocity34:Destroy()
+        end
+
+        local sound34 = humanoidRootPart17:FindFirstChildOfClass("Sound")
+
+        if sound34 then
+          sound34:Stop()
+          sound34:Destroy()
+        end
+
+        local playerEmoteVFX10 = character17:FindFirstChild("PlayerEmoteVFX")
+
+        if playerEmoteVFX10 then
+          playerEmoteVFX10:Destroy()
+        end
+
+        for _, value57 in ipairs(v45:GetPlayingAnimationTracks()) do
+          if value57.Animation.AnimationId == "rbxassetid://138019937280193" then
+            value57:Stop()
+          end
+        end
+      end
+    end
+
+    local v46, bodyVelocity35
+
+    if abc == "Po-Ppi-Po" then
+      local character18 = localPlayer.Character
+
+      local v47 = character18
+      v47 = character18 or localPlayer.CharacterAdded:Wait()
+
+      v46 = v47:WaitForChild("Humanoid")
+      local humanoidRootPart18 = v47:WaitForChild("HumanoidRootPart")
+
+      if value56 then
+        v46.PlatformStand = true
+        v46.JumpPower = 0
+
+        bodyVelocity35 = Instance.new("BodyVelocity")
+        bodyVelocity35.MaxForce = Vector3.new(100000, 100000, 100000)
+        bodyVelocity35.Velocity = Vector3.zero
+        bodyVelocity35.Parent = humanoidRootPart18
+
+        local animation18 = Instance.new("Animation")
+        animation18.AnimationId = "rbxassetid://138019937280193"
+
+        local loadAnimation18 = v46:LoadAnimation(animation18)
+        loadAnimation18:Play()
+
+        local sound35 = Instance.new("Sound")
+        sound35.SoundId = "rbxassetid://88477898725659"
+        sound35.Parent = humanoidRootPart18
+        sound35.Volume = 1
+        sound35.Looped = true
+        sound35:Play()
+
+        local playerEmoteVFX11 = replicatedStorage
+          .Assets.Emotes.HakariDance.HakariBeamEffect:Clone()
+        playerEmoteVFX11.Name = "PlayerEmoteVFX"
+        playerEmoteVFX11.CFrame = v47.PrimaryPart.CFrame * CFrame.new(0, -1, -0.3)
+        playerEmoteVFX11.WeldConstraint.Part0 = v47.PrimaryPart
+        playerEmoteVFX11.WeldConstraint.Part1 = playerEmoteVFX11
+        playerEmoteVFX11.Parent = v47
+        playerEmoteVFX11.CanCollide = false
+
+        replicatedStorage:WaitForChild("Modules")
+          :WaitForChild("Network"):WaitForChild("RemoteEvent"):FireServer(unpack({
+          "PlayEmote", "Animations", "HakariDance",
+        }))
+        loadAnimation18.Stopped:Connect(function()
+          v46.PlatformStand = false
+
+          if bodyVelocity35 and bodyVelocity35.Parent then
+            bodyVelocity35:Destroy()
+          end
+        end)
+      else
+        v46.PlatformStand = false
+        v46.JumpPower = 0
+
+        local bodyVelocity36 = humanoidRootPart18:FindFirstChildOfClass("BodyVelocity")
+
+        if bodyVelocity36 then
+          bodyVelocity36:Destroy()
+        end
+
+        local sound36 = humanoidRootPart18:FindFirstChildOfClass("Sound")
+
+        if sound36 then
+          sound36:Stop()
+          sound36:Destroy()
+        end
+
+        local playerEmoteVFX12 = v47:FindFirstChild("PlayerEmoteVFX")
+
+        if playerEmoteVFX12 then
+          playerEmoteVFX12:Destroy()
+        end
+
+        for _, value58 in ipairs(v46:GetPlayingAnimationTracks()) do
+          if value58.Animation.AnimationId == "rbxassetid://138019937280193" then
+            value58:Stop()
+          end
+        end
+      end
+    end
+
+    local v48, bodyVelocity37
+
+    if abc == "[OLD] Hakari Dance" then
+      local character19 = localPlayer.Character
+
+      local v49 = character19
+      v49 = character19 or localPlayer.CharacterAdded:Wait()
+
+      v48 = v49:WaitForChild("Humanoid")
+      local humanoidRootPart19 = v49:WaitForChild("HumanoidRootPart")
+
+      if value56 then
+        v48.PlatformStand = true
+        v48.JumpPower = 0
+
+        bodyVelocity37 = Instance.new("BodyVelocity")
+        bodyVelocity37.MaxForce = Vector3.new(100000, 100000, 100000)
+        bodyVelocity37.Velocity = Vector3.zero
+        bodyVelocity37.Parent = humanoidRootPart19
+
+        local animation19 = Instance.new("Animation")
+        animation19.AnimationId = "rbxassetid://138019937280193"
+
+        local loadAnimation19 = v48:LoadAnimation(animation19)
+        loadAnimation19:Play()
+
+        local sound37 = Instance.new("Sound")
+        sound37.SoundId = "rbxassetid://88477898725659"
+        sound37.Parent = humanoidRootPart19
+        sound37.Volume = 1
+        sound37.Looped = true
+        sound37:Play()
+
+        local playerEmoteVFX13 = replicatedStorage
+          .Assets.Emotes.HakariDance.HakariBeamEffect:Clone()
+        playerEmoteVFX13.Name = "PlayerEmoteVFX"
+        playerEmoteVFX13.CFrame = v49.PrimaryPart.CFrame * CFrame.new(0, -1, -0.3)
+        playerEmoteVFX13.WeldConstraint.Part0 = v49.PrimaryPart
+        playerEmoteVFX13.WeldConstraint.Part1 = playerEmoteVFX13
+        playerEmoteVFX13.Parent = v49
+        playerEmoteVFX13.CanCollide = false
+
+        replicatedStorage:WaitForChild("Modules")
+          :WaitForChild("Network"):WaitForChild("RemoteEvent"):FireServer(unpack({
+          "PlayEmote", "Animations", "HakariDance",
+        }))
+        loadAnimation19.Stopped:Connect(function()
+          v48.PlatformStand = false
+
+          if bodyVelocity37 and bodyVelocity37.Parent then
+            bodyVelocity37:Destroy()
+          end
+        end)
+      else
+        v48.PlatformStand = false
+        v48.JumpPower = 0
+
+        local bodyVelocity38 = humanoidRootPart19:FindFirstChildOfClass("BodyVelocity")
+
+        if bodyVelocity38 then
+          bodyVelocity38:Destroy()
+        end
+
+        local sound38 = humanoidRootPart19:FindFirstChildOfClass("Sound")
+
+        if sound38 then
+          sound38:Stop()
+          sound38:Destroy()
+        end
+
+        local playerEmoteVFX14 = v49:FindFirstChild("PlayerEmoteVFX")
+
+        if playerEmoteVFX14 then
+          playerEmoteVFX14:Destroy()
+        end
+
+        for _, value59 in ipairs(v48:GetPlayingAnimationTracks()) do
+          if value59.Animation.AnimationId == "rbxassetid://138019937280193" then
+            value59:Stop()
+          end
+        end
+      end
+    end
+
+    local v50, bodyVelocity39
+
+    if abc == "Sukuna" then
+      local character20 = localPlayer.Character
+
+      local v51 = character20
+      v51 = character20 or localPlayer.CharacterAdded:Wait()
+
+      v50 = v51:WaitForChild("Humanoid")
+      local humanoidRootPart20 = v51:WaitForChild("HumanoidRootPart")
+
+      if value56 then
+        v50.PlatformStand = true
+        v50.JumpPower = 0
+
+        bodyVelocity39 = Instance.new("BodyVelocity")
+        bodyVelocity39.MaxForce = Vector3.new(100000, 100000, 100000)
+        bodyVelocity39.Velocity = Vector3.zero
+        bodyVelocity39.Parent = humanoidRootPart20
+
+        local animation20 = Instance.new("Animation")
+        animation20.AnimationId = "rbxassetid://112276030300130"
+
+        local loadAnimation20 = v50:LoadAnimation(animation20)
+        loadAnimation20:Play()
+
+        local sound39 = Instance.new("Sound")
+        sound39.SoundId = "rbxassetid://137906124003434"
+        sound39.Parent = humanoidRootPart20
+        sound39.Volume = 1
+        sound39.Looped = true
+        sound39:Play()
+
+        local playerEmoteVFX15 = replicatedStorage.Assets.Emotes.Sukuna.DismantleFX:Clone()
+        playerEmoteVFX15.Name = "PlayerEmoteVFX"
+        playerEmoteVFX15.CFrame = v51.PrimaryPart.CFrame * CFrame.new(0, -1, -0.3)
+        playerEmoteVFX15.WeldConstraint.Part0 = v51.PrimaryPart
+        playerEmoteVFX15.WeldConstraint.Part1 = playerEmoteVFX15
+        playerEmoteVFX15.Parent = v51
+        playerEmoteVFX15.CanCollide = false
+
+        replicatedStorage:WaitForChild("Modules")
+          :WaitForChild("Network"):WaitForChild("RemoteEvent"):FireServer(unpack({
+          "PlayEmote", "Animations", "Sukuna",
+        }))
+        loadAnimation20.Stopped:Connect(function()
+          v50.PlatformStand = false
+
+          if bodyVelocity39 and bodyVelocity39.Parent then
+            bodyVelocity39:Destroy()
+          end
+        end)
+      else
+        v50.PlatformStand = false
+        v50.JumpPower = 0
+
+        local bodyVelocity40 = humanoidRootPart20:FindFirstChildOfClass("BodyVelocity")
+
+        if bodyVelocity40 then
+          bodyVelocity40:Destroy()
+        end
+
+        local sound40 = humanoidRootPart20:FindFirstChildOfClass("Sound")
+
+        if sound40 then
+          sound40:Stop()
+          sound40:Destroy()
+        end
+
+        local playerEmoteVFX16 = v51:FindFirstChild("PlayerEmoteVFX")
+
+        if playerEmoteVFX16 then
+          playerEmoteVFX16:Destroy()
+        end
+
+        for _, value60 in ipairs(v50:GetPlayingAnimationTracks()) do
+          if value60.Animation.AnimationId == "rbxassetid://112276030300130" then
+            value60:Stop()
+          end
+        end
+      end
+    end
+
+    local v52, bodyVelocity41
+
+    if abc == "Hotdog" then
+      local character21 = localPlayer.Character
+
+      local v53 = character21
+      v53 = character21 or localPlayer.CharacterAdded:Wait()
+
+      v52 = v53:WaitForChild("Humanoid")
+      local humanoidRootPart21 = v53:WaitForChild("HumanoidRootPart")
+
+      if value56 then
+        v52.PlatformStand = true
+        v52.JumpPower = 0
+
+        bodyVelocity41 = Instance.new("BodyVelocity")
+        bodyVelocity41.MaxForce = Vector3.new(100000, 100000, 100000)
+        bodyVelocity41.Velocity = Vector3.zero
+        bodyVelocity41.Parent = humanoidRootPart21
+
+        local animation21 = Instance.new("Animation")
+        animation21.AnimationId = "rbxassetid://70533211127594"
+
+        local loadAnimation21 = v52:LoadAnimation(animation21)
+        loadAnimation21:Play()
+
+        local sound41 = Instance.new("Sound")
+        sound41.SoundId = "rbxassetid://75226719036096"
+        sound41.Parent = humanoidRootPart21
+        sound41.Volume = 1
+        sound41.Looped = true
+        sound41:Play()
+
+        replicatedStorage:WaitForChild("Modules")
+          :WaitForChild("Network"):WaitForChild("RemoteEvent"):FireServer(unpack({
+          "PlayEmote", "Animations", "Jumpstyle",
+        }))
+        loadAnimation21.Stopped:Connect(function()
+          v52.PlatformStand = false
+
+          if bodyVelocity41 and bodyVelocity41.Parent then
+            bodyVelocity41:Destroy()
+          end
+        end)
+      else
+        v52.PlatformStand = false
+        v52.JumpPower = 0
+
+        local bodyVelocity42 = humanoidRootPart21:FindFirstChildOfClass("BodyVelocity")
+
+        if bodyVelocity42 then
+          bodyVelocity42:Destroy()
+        end
+
+        local sound42 = humanoidRootPart21:FindFirstChildOfClass("Sound")
+
+        if sound42 then
+          sound42:Stop()
+          sound42:Destroy()
+        end
+
+        for _, value61 in ipairs(v52:GetPlayingAnimationTracks()) do
+          if value61.Animation.AnimationId == "rbxassetid://70533211127594" then
+            value61:Stop()
+          end
+        end
+      end
+    end
+
+    local v54, bodyVelocity43
+
+    if abc == "Chicken Dance" then
+      local character22 = localPlayer.Character
+
+      local v55 = character22
+      v55 = character22 or localPlayer.CharacterAdded:Wait()
+
+      v54 = v55:WaitForChild("Humanoid")
+      local humanoidRootPart22 = v55:WaitForChild("HumanoidRootPart")
+
+      if value56 then
+        v54.PlatformStand = true
+        v54.JumpPower = 0
+
+        bodyVelocity43 = Instance.new("BodyVelocity")
+        bodyVelocity43.MaxForce = Vector3.new(100000, 100000, 100000)
+        bodyVelocity43.Velocity = Vector3.zero
+        bodyVelocity43.Parent = humanoidRootPart22
+
+        local animation22 = Instance.new("Animation")
+        animation22.AnimationId = "rbxassetid://135702316328204"
+
+        local loadAnimation22 = v54:LoadAnimation(animation22)
+        loadAnimation22:Play()
+
+        local sound43 = Instance.new("Sound")
+        sound43.SoundId = "rbxassetid://104235713087821"
+        sound43.Parent = humanoidRootPart22
+        sound43.Volume = 1
+        sound43.Looped = true
+        sound43:Play()
+
+        replicatedStorage:WaitForChild("Modules")
+          :WaitForChild("Network"):WaitForChild("RemoteEvent"):FireServer(unpack({
+          "PlayEmote", "Animations", "Chicken",
+        }))
+        loadAnimation22.Stopped:Connect(function()
+          v54.PlatformStand = false
+
+          if bodyVelocity43 and bodyVelocity43.Parent then
+            bodyVelocity43:Destroy()
+          end
+        end)
+      else
+        v54.PlatformStand = false
+        v54.JumpPower = 0
+
+        local bodyVelocity44 = humanoidRootPart22:FindFirstChildOfClass("BodyVelocity")
+
+        if bodyVelocity44 then
+          bodyVelocity44:Destroy()
+        end
+
+        local sound44 = humanoidRootPart22:FindFirstChildOfClass("Sound")
+
+        if sound44 then
+          sound44:Stop()
+          sound44:Destroy()
+        end
+
+        for _, value62 in ipairs(v54:GetPlayingAnimationTracks()) do
+          if value62.Animation.AnimationId == "rbxassetid://135702316328204" then
+            value62:Stop()
+          end
+        end
+      end
+    end
+
+    local v56, bodyVelocity45
+
+    if abc == "Eggrolled" then
+      local character23 = localPlayer.Character
+
+      local v57 = character23
+      v57 = character23 or localPlayer.CharacterAdded:Wait()
+
+      v56 = v57:WaitForChild("Humanoid")
+      local humanoidRootPart23 = v57:WaitForChild("HumanoidRootPart")
+
+      if value56 then
+        v56.PlatformStand = true
+        v56.JumpPower = 0
+
+        bodyVelocity45 = Instance.new("BodyVelocity")
+        bodyVelocity45.MaxForce = Vector3.new(100000, 100000, 100000)
+        bodyVelocity45.Velocity = Vector3.zero
+        bodyVelocity45.Parent = humanoidRootPart23
+
+        local animation23 = Instance.new("Animation")
+        animation23.AnimationId = "rbxassetid://93910549909381"
+
+        local loadAnimation23 = v56:LoadAnimation(animation23)
+        loadAnimation23:Play()
+
+        local sound45 = Instance.new("Sound")
+        sound45.SoundId = "rbxassetid://131274843582926"
+        sound45.Parent = humanoidRootPart23
+        sound45.Volume = 1
+        sound45.Looped = true
+        sound45:Play()
+
+        replicatedStorage:WaitForChild("Modules")
+          :WaitForChild("Network"):WaitForChild("RemoteEvent"):FireServer(unpack({
+          "PlayEmote", "Animations", "Eggrolled",
+        }))
+        loadAnimation23.Stopped:Connect(function()
+          v56.PlatformStand = false
+
+          if bodyVelocity45 and bodyVelocity45.Parent then
+            bodyVelocity45:Destroy()
+          end
+        end)
+      else
+        v56.PlatformStand = false
+        v56.JumpPower = 0
+
+        local bodyVelocity46 = humanoidRootPart23:FindFirstChildOfClass("BodyVelocity")
+
+        if bodyVelocity46 then
+          bodyVelocity46:Destroy()
+        end
+
+        local sound46 = humanoidRootPart23:FindFirstChildOfClass("Sound")
+
+        if sound46 then
+          sound46:Stop()
+          sound46:Destroy()
+        end
+
+        for _, value63 in ipairs(v56:GetPlayingAnimationTracks()) do
+          if value63.Animation.AnimationId == "rbxassetid://93910549909381" then
+            value63:Stop()
+          end
+        end
+      end
+    end
+
+    local v58, bodyVelocity47
+
+    if abc == "Pop Dance" then
+      local character24 = localPlayer.Character
+
+      local v59 = character24
+      v59 = character24 or localPlayer.CharacterAdded:Wait()
+
+      v58 = v59:WaitForChild("Humanoid")
+      local humanoidRootPart24 = v59:WaitForChild("HumanoidRootPart")
+
+      if value56 then
+        v58.PlatformStand = true
+        v58.JumpPower = 0
+
+        bodyVelocity47 = Instance.new("BodyVelocity")
+        bodyVelocity47.MaxForce = Vector3.new(100000, 100000, 100000)
+        bodyVelocity47.Velocity = Vector3.zero
+        bodyVelocity47.Parent = humanoidRootPart24
+
+        local animation24 = Instance.new("Animation")
+        animation24.AnimationId = "rbxassetid://119907842673039"
+
+        local loadAnimation24 = v58:LoadAnimation(animation24)
+        loadAnimation24:Play()
+
+        local sound47 = Instance.new("Sound")
+        sound47.SoundId = "rbxassetid://108553856293180"
+        sound47.Parent = humanoidRootPart24
+        sound47.Volume = 1
+        sound47.Looped = true
+        sound47:Play()
+
+        replicatedStorage:WaitForChild("Modules")
+          :WaitForChild("Network"):WaitForChild("RemoteEvent"):FireServer(unpack({
+          "PlayEmote", "Animations", "PopDance",
+        }))
+        loadAnimation24.Stopped:Connect(function()
+          v58.PlatformStand = false
+
+          if bodyVelocity47 and bodyVelocity47.Parent then
+            bodyVelocity47:Destroy()
+          end
+        end)
+      else
+        v58.PlatformStand = false
+        v58.JumpPower = 0
+
+        local bodyVelocity48 = humanoidRootPart24:FindFirstChildOfClass("BodyVelocity")
+
+        if bodyVelocity48 then
+          bodyVelocity48:Destroy()
+        end
+
+        local sound48 = humanoidRootPart24:FindFirstChildOfClass("Sound")
+
+        if sound48 then
+          sound48:Stop()
+          sound48:Destroy()
+        end
+
+        for _, value64 in ipairs(v58:GetPlayingAnimationTracks()) do
+          if value64.Animation.AnimationId == "rbxassetid://119907842673039" then
+            value64:Stop()
+          end
+        end
+      end
+    end
+
+    local v60, bodyVelocity49
+
+    if abc == "Silly" then
+      local character25 = localPlayer.Character
+
+      local v61 = character25
+      v61 = character25 or localPlayer.CharacterAdded:Wait()
+
+      v60 = v61:WaitForChild("Humanoid")
+      local humanoidRootPart25 = v61:WaitForChild("HumanoidRootPart")
+
+      if value56 then
+        v60.PlatformStand = true
+        v60.JumpPower = 0
+
+        bodyVelocity49 = Instance.new("BodyVelocity")
+        bodyVelocity49.MaxForce = Vector3.new(100000, 100000, 100000)
+        bodyVelocity49.Velocity = Vector3.zero
+        bodyVelocity49.Parent = humanoidRootPart25
+
+        local animation25 = Instance.new("Animation")
+        animation25.AnimationId = "rbxassetid://107716765704359"
+
+        local loadAnimation25 = v60:LoadAnimation(animation25)
+        loadAnimation25:Play()
+
+        local sound49 = Instance.new("Sound")
+        sound49.SoundId = "rbxassetid://110142673940576"
+        sound49.Parent = humanoidRootPart25
+        sound49.Volume = 1
+        sound49.Looped = true
+        sound49:Play()
+
+        replicatedStorage:WaitForChild("Modules")
+          :WaitForChild("Network"):WaitForChild("RemoteEvent"):FireServer(unpack({
+          "PlayEmote", "Animations", "Eggrolled",
+        }))
+        loadAnimation25.Stopped:Connect(function()
+          v60.PlatformStand = false
+
+          if bodyVelocity49 and bodyVelocity49.Parent then
+            bodyVelocity49:Destroy()
+          end
+        end)
+      else
+        v60.PlatformStand = false
+        v60.JumpPower = 0
+
+        local bodyVelocity50 = humanoidRootPart25:FindFirstChildOfClass("BodyVelocity")
+
+        if bodyVelocity50 then
+          bodyVelocity50:Destroy()
+        end
+
+        local sound50 = humanoidRootPart25:FindFirstChildOfClass("Sound")
+
+        if sound50 then
+          sound50:Stop()
+          sound50:Destroy()
+        end
+
+        for _, value65 in ipairs(v60:GetPlayingAnimationTracks()) do
+          if value65.Animation.AnimationId == "rbxassetid://107716765704359" then
+            value65:Stop()
+          end
+        end
+      end
+    end
+
+    local v62, bodyVelocity51
+
+    if abc == "Jumpstyle" then
+      local character26 = localPlayer.Character
+
+      local v63 = character26
+      v63 = character26 or localPlayer.CharacterAdded:Wait()
+
+      v62 = v63:WaitForChild("Humanoid")
+      local humanoidRootPart26 = v63:WaitForChild("HumanoidRootPart")
+
+      if value56 then
+        v62.PlatformStand = true
+        v62.JumpPower = 0
+
+        bodyVelocity51 = Instance.new("BodyVelocity")
+        bodyVelocity51.MaxForce = Vector3.new(100000, 100000, 100000)
+        bodyVelocity51.Velocity = Vector3.zero
+        bodyVelocity51.Parent = humanoidRootPart26
+
+        local animation26 = Instance.new("Animation")
+        animation26.AnimationId = "rbxassetid://76148053209080"
+
+        local loadAnimation26 = v62:LoadAnimation(animation26)
+        loadAnimation26:Play()
+
+        local sound51 = Instance.new("Sound")
+        sound51.SoundId = "rbxassetid://95018041323246"
+        sound51.Parent = humanoidRootPart26
+        sound51.Volume = 1
+        sound51.Looped = true
+        sound51:Play()
+
+        replicatedStorage:WaitForChild("Modules")
+          :WaitForChild("Network"):WaitForChild("RemoteEvent"):FireServer(unpack({
+          "PlayEmote", "Animations", "Jumpstyle",
+        }))
+        loadAnimation26.Stopped:Connect(function()
+          v62.PlatformStand = false
+
+          if bodyVelocity51 and bodyVelocity51.Parent then
+            bodyVelocity51:Destroy()
+          end
+        end)
+      else
+        v62.PlatformStand = false
+        v62.JumpPower = 0
+
+        local bodyVelocity52 = humanoidRootPart26:FindFirstChildOfClass("BodyVelocity")
+
+        if bodyVelocity52 then
+          bodyVelocity52:Destroy()
+        end
+
+        local sound52 = humanoidRootPart26:FindFirstChildOfClass("Sound")
+
+        if sound52 then
+          sound52:Stop()
+          sound52:Destroy()
+        end
+
+        for _, value66 in ipairs(v62:GetPlayingAnimationTracks()) do
+          if value66.Animation.AnimationId == "rbxassetid://76148053209080" then
+            value66:Stop()
+          end
+        end
+      end
+    end
+
+    local v64, bodyVelocity53
+
+    if abc == "Lag Train (New Emotes)" then
+      local character27 = localPlayer.Character
+
+      local v65 = character27
+      v65 = character27 or localPlayer.CharacterAdded:Wait()
+
+      v64 = v65:WaitForChild("Humanoid")
+      local humanoidRootPart27 = v65:WaitForChild("HumanoidRootPart")
+
+      if value56 then
+        v64.PlatformStand = true
+        v64.JumpPower = 0
+
+        bodyVelocity53 = Instance.new("BodyVelocity")
+        bodyVelocity53.MaxForce = Vector3.new(100000, 100000, 100000)
+        bodyVelocity53.Velocity = Vector3.zero
+        bodyVelocity53.Parent = humanoidRootPart27
+
+        local animation27 = Instance.new("Animation")
+        animation27.AnimationId = "rbxassetid://102222481833338"
+
+        local loadAnimation27 = v64:LoadAnimation(animation27)
+        loadAnimation27:Play()
+
+        local sound53 = Instance.new("Sound")
+        sound53.SoundId = "rbxassetid://99999025144073"
+        sound53.Parent = humanoidRootPart27
+        sound53.Volume = 1
+        sound53.Looped = true
+        sound53:Play()
+
+        replicatedStorage:WaitForChild("Modules")
+          :WaitForChild("Network"):WaitForChild("RemoteEvent"):FireServer(unpack({
+          "PlayEmote", "Animations", "LagTrain",
+        }))
+        loadAnimation27.Stopped:Connect(function()
+          v64.PlatformStand = false
+
+          if bodyVelocity53 and bodyVelocity53.Parent then
+            bodyVelocity53:Destroy()
+          end
+        end)
+      else
+        v64.PlatformStand = false
+        v64.JumpPower = 0
+
+        local bodyVelocity54 = humanoidRootPart27:FindFirstChildOfClass("BodyVelocity")
+
+        if bodyVelocity54 then
+          bodyVelocity54:Destroy()
+        end
+
+        local sound54 = humanoidRootPart27:FindFirstChildOfClass("Sound")
+
+        if sound54 then
+          sound54:Stop()
+          sound54:Destroy()
+        end
+
+        for _, value67 in ipairs(v64:GetPlayingAnimationTracks()) do
+          if value67.Animation.AnimationId == "rbxassetid://102222481833338" then
+            value67:Stop()
+          end
+        end
+      end
+    end
+
+    local v66, bodyVelocity55
+
+    if abc == "Po-Ppi-po (New Emotes)" then
+      local character28 = localPlayer.Character
+
+      local v67 = character28
+      v67 = character28 or localPlayer.CharacterAdded:Wait()
+
+      v66 = v67:WaitForChild("Humanoid")
+      local humanoidRootPart28 = v67:WaitForChild("HumanoidRootPart")
+
+      if value56 then
+        v66.PlatformStand = true
+        v66.JumpPower = 0
+
+        bodyVelocity55 = Instance.new("BodyVelocity")
+        bodyVelocity55.MaxForce = Vector3.new(100000, 100000, 100000)
+        bodyVelocity55.Velocity = Vector3.zero
+        bodyVelocity55.Parent = humanoidRootPart28
+
+        local animation28 = Instance.new("Animation")
+        animation28.AnimationId = "rbxassetid://121015083880066"
+
+        local loadAnimation28 = v66:LoadAnimation(animation28)
+        loadAnimation28:Play()
+
+        local sound55 = Instance.new("Sound")
+        sound55.SoundId = "rbxassetid://90648332675114"
+        sound55.Parent = humanoidRootPart28
+        sound55.Volume = 1
+        sound55.Looped = true
+        sound55:Play()
+
+        replicatedStorage:WaitForChild("Modules")
+          :WaitForChild("Network"):WaitForChild("RemoteEvent"):FireServer(unpack({
+          "PlayEmote", "Animations", "PoPpiPo",
+        }))
+        loadAnimation28.Stopped:Connect(function()
+          v66.PlatformStand = false
+
+          if bodyVelocity55 and bodyVelocity55.Parent then
+            bodyVelocity55:Destroy()
+          end
+        end)
+      else
+        v66.PlatformStand = false
+        v66.JumpPower = 0
+
+        local bodyVelocity56 = humanoidRootPart28:FindFirstChildOfClass("BodyVelocity")
+
+        if bodyVelocity56 then
+          bodyVelocity56:Destroy()
+        end
+
+        local sound56 = humanoidRootPart28:FindFirstChildOfClass("Sound")
+
+        if sound56 then
+          sound56:Stop()
+          sound56:Destroy()
+        end
+
+        for _, value68 in ipairs(v66:GetPlayingAnimationTracks()) do
+          if value68.Animation.AnimationId == "rbxassetid://121015083880066" then
+            value68:Stop()
+          end
+        end
+      end
+    end
+
+    local v68, bodyVelocity57
+
+    if abc == "Wave" then
+      local character29 = localPlayer.Character
+
+      local v69 = character29
+      v69 = character29 or localPlayer.CharacterAdded:Wait()
+
+      v68 = v69:WaitForChild("Humanoid")
+      local humanoidRootPart29 = v69:WaitForChild("HumanoidRootPart")
+
+      if value56 then
+        v68.PlatformStand = true
+        v68.JumpPower = 0
+
+        bodyVelocity57 = Instance.new("BodyVelocity")
+        bodyVelocity57.MaxForce = Vector3.new(100000, 100000, 100000)
+        bodyVelocity57.Velocity = Vector3.zero
+        bodyVelocity57.Parent = humanoidRootPart29
+
+        local animation29 = Instance.new("Animation")
+        animation29.AnimationId = "rbxassetid://128777973"
+
+        local loadAnimation29 = v68:LoadAnimation(animation29)
+        loadAnimation29:Play()
+
+        local sound57 = Instance.new("Sound")
+        sound57.SoundId = "rbxassetid://154865749"
+        sound57.Parent = humanoidRootPart29
+        sound57.Volume = 1
+        sound57.Looped = false
+        sound57:Play()
+
+        replicatedStorage:WaitForChild("Modules")
+          :WaitForChild("Network"):WaitForChild("RemoteEvent"):FireServer(unpack({
+          "PlayEmote", "Animations", "Wait",
+        }))
+        loadAnimation29.Stopped:Connect(function()
+          v68.PlatformStand = false
+
+          if bodyVelocity57 and bodyVelocity57.Parent then
+            bodyVelocity57:Destroy()
+          end
+        end)
+      else
+        v68.PlatformStand = false
+        v68.JumpPower = 0
+
+        local bodyVelocity58 = humanoidRootPart29:FindFirstChildOfClass("BodyVelocity")
+
+        if bodyVelocity58 then
+          bodyVelocity58:Destroy()
+        end
+
+        local sound58 = humanoidRootPart29:FindFirstChildOfClass("Sound")
+
+        if sound58 then
+          sound58:Stop()
+          sound58:Destroy()
+        end
+
+        for _, value69 in ipairs(v68:GetPlayingAnimationTracks()) do
+          if value69.Animation.AnimationId == "rbxassetid://128777973" then
+            value69:Stop()
+          end
+        end
+      end
+    end
+
+    local v70, bodyVelocity59
+
+    if abc == "Dance Alone (New Emotes)" then
+      local character30 = localPlayer.Character
+
+      local v71 = character30
+      v71 = character30 or localPlayer.CharacterAdded:Wait()
+
+      v70 = v71:WaitForChild("Humanoid")
+      local humanoidRootPart30 = v71:WaitForChild("HumanoidRootPart")
+
+      if value56 then
+        v70.PlatformStand = true
+        v70.JumpPower = 0
+
+        bodyVelocity59 = Instance.new("BodyVelocity")
+        bodyVelocity59.MaxForce = Vector3.new(100000, 100000, 100000)
+        bodyVelocity59.Velocity = Vector3.zero
+        bodyVelocity59.Parent = humanoidRootPart30
+
+        local animation30 = Instance.new("Animation")
+        animation30.AnimationId = "rbxassetid://118913772889490"
+
+        local loadAnimation30 = v70:LoadAnimation(animation30)
+        loadAnimation30:Play()
+
+        local sound59 = Instance.new("Sound")
+        sound59.SoundId = "rbxassetid://128503211488531"
+        sound59.Parent = humanoidRootPart30
+        sound59.Volume = 1
+        sound59.Looped = false
+        sound59:Play()
+
+        replicatedStorage:WaitForChild("Modules")
+          :WaitForChild("Network"):WaitForChild("RemoteEvent"):FireServer(unpack({
+          "PlayEmote", "Animations", "Wait",
+        }))
+        loadAnimation30.Stopped:Connect(function()
+          v70.PlatformStand = false
+
+          if bodyVelocity59 and bodyVelocity59.Parent then
+            bodyVelocity59:Destroy()
+          end
+        end)
+      else
+        v70.PlatformStand = false
+        v70.JumpPower = 0
+
+        local bodyVelocity60 = humanoidRootPart30:FindFirstChildOfClass("BodyVelocity")
+
+        if bodyVelocity60 then
+          bodyVelocity60:Destroy()
+        end
+
+        local sound60 = humanoidRootPart30:FindFirstChildOfClass("Sound")
+
+        if sound60 then
+          sound60:Stop()
+          sound60:Destroy()
+        end
+
+        for _, value70 in ipairs(v70:GetPlayingAnimationTracks()) do
+          if value70.Animation.AnimationId == "rbxassetid://118913772889490" then
+            value70:Stop()
+          end
+        end
+      end
+    end
+
+    local v72, bodyVelocity61
+
+    if abc == "Wait" then
+      local character31 = localPlayer.Character
+
+      local v73 = character31
+      v73 = character31 or localPlayer.CharacterAdded:Wait()
+
+      v72 = v73:WaitForChild("Humanoid")
+      local humanoidRootPart31 = v73:WaitForChild("HumanoidRootPart")
+
+      if value56 then
+        v72.PlatformStand = true
+        v72.JumpPower = 0
+
+        bodyVelocity61 = Instance.new("BodyVelocity")
+        bodyVelocity61.MaxForce = Vector3.new(100000, 100000, 100000)
+        bodyVelocity61.Velocity = Vector3.zero
+        bodyVelocity61.Parent = humanoidRootPart31
+
+        local animation31 = Instance.new("Animation")
+        animation31.AnimationId = "rbxassetid://119813505721636"
+
+        local loadAnimation31 = v72:LoadAnimation(animation31)
+        loadAnimation31:Play()
+
+        local sound61 = Instance.new("Sound")
+        sound61.SoundId = "rbxassetid://123179402505565"
+        sound61.Parent = humanoidRootPart31
+        sound61.Volume = 1
+        sound61.Looped = true
+        sound61:Play()
+
+        replicatedStorage:WaitForChild("Modules")
+          :WaitForChild("Network"):WaitForChild("RemoteEvent"):FireServer(unpack({
+          "PlayEmote", "Animations", "Wait",
+        }))
+        loadAnimation31.Stopped:Connect(function()
+          v72.PlatformStand = false
+
+          if bodyVelocity61 and bodyVelocity61.Parent then
+            bodyVelocity61:Destroy()
+          end
+        end)
+      else
+        v72.PlatformStand = false
+        v72.JumpPower = 0
+
+        local bodyVelocity62 = humanoidRootPart31:FindFirstChildOfClass("BodyVelocity")
+
+        if bodyVelocity62 then
+          bodyVelocity62:Destroy()
+        end
+
+        local sound62 = humanoidRootPart31:FindFirstChildOfClass("Sound")
+
+        if sound62 then
+          sound62:Stop()
+          sound62:Destroy()
+        end
+
+        for _, value71 in ipairs(v72:GetPlayingAnimationTracks()) do
+          if value71.Animation.AnimationId == "rbxassetid://119813505721636" then
+            value71:Stop()
+          end
+        end
+      end
+    end
+
+    local character32, v74, bodyVelocity63
+
+    if abc == "Shucks" then
+      character32 = localPlayer.Character or localPlayer.CharacterAdded:Wait()
+      v74 = character32:WaitForChild("Humanoid")
+      local humanoidRootPart32 = character32:WaitForChild("HumanoidRootPart")
+
+      if value56 then
+        v74.PlatformStand = true
+        v74.JumpPower = 0
+
+        bodyVelocity63 = Instance.new("BodyVelocity")
+        bodyVelocity63.MaxForce = Vector3.new(100000, 100000, 100000)
+        bodyVelocity63.Velocity = Vector3.zero
+        bodyVelocity63.Parent = humanoidRootPart32
+
+        require(replicatedStorage.Assets.Emotes.Shucks).Created({ Character = character32 })
+
+        local animation32 = Instance.new("Animation")
+        animation32.AnimationId = "rbxassetid://74238051754912"
+
+        local loadAnimation32 = v74:LoadAnimation(animation32)
+        loadAnimation32:Play()
+
+        local sound63 = Instance.new("Sound")
+        sound63.SoundId = "rbxassetid://123236721947419"
+        sound63.Parent = humanoidRootPart32
+        sound63.Volume = 0.5
+        sound63.Looped = false
+        sound63:Play()
+
+        replicatedStorage:WaitForChild("Modules")
+          :WaitForChild("Network"):WaitForChild("RemoteEvent"):FireServer(unpack({
+          "PlayEmote", "Animations", "Shucks",
+        }))
+        loadAnimation32.Stopped:Connect(function()
+          v74.PlatformStand = false
+
+          if bodyVelocity63 and bodyVelocity63.Parent then
+            bodyVelocity63:Destroy()
+          end
+
+          local saw3 = character32:FindFirstChild("Saw")
+
+          if saw3 then
+            saw3:Destroy()
+          end
+
+          local playerEmoteHand3 = character32:FindFirstChild("PlayerEmoteHand")
+
+          if playerEmoteHand3 then
+            playerEmoteHand3:Destroy()
+          end
+        end)
+      else
+        v74.PlatformStand = false
+        v74.JumpPower = 0
+
+        local saw4 = character32:FindFirstChild("Saw")
+
+        if saw4 then
+          saw4:Destroy()
+        end
+
+        local playerEmoteHand4 = character32:FindFirstChild("PlayerEmoteHand")
+
+        if playerEmoteHand4 then
+          playerEmoteHand4:Destroy()
+        end
+
+        local bodyVelocity64 = humanoidRootPart32:FindFirstChildOfClass("BodyVelocity")
+
+        if bodyVelocity64 then
+          bodyVelocity64:Destroy()
+        end
+
+        local sound64 = humanoidRootPart32:FindFirstChildOfClass("Sound")
+
+        if sound64 then
+          sound64:Stop()
+          sound64:Destroy()
+        end
+
+        for _, value72 in ipairs(v74:GetPlayingAnimationTracks()) do
+          if value72.Animation.AnimationId == "rbxassetid://74238051754912" then
+            value72:Stop()
+          end
+        end
+      end
+    end
+  end,
+})
+
+playerTab:Section({ Title = "Stamina" })
+playerTab:Slider({
+  Title = "Gain Stamina",
+  Value = { Min = 0, Max = 50, Default = 15 },
+  Callback = function(value73) ase = value73 end,
+})
+playerTab:Button({
+  Title = "Gain Stamina",
+  Callback = function()
+    local v75 = game
+    require(v75:GetService("ReplicatedStorage").Systems.Character.Game.Sprinting).StaminaGain = ase
+  end,
+})
+playerTab:Divider()
+playerTab:Slider({
+  Title = "Max Stamina",
+  Value = { Min = 0, Max = 100, Default = 100 },
+  Callback = function(value74) s = value74 end,
+})
+playerTab:Button({
+  Title = "Max Stamina",
+  Callback = function()
+    local v76 = game
+    require(v76:GetService("ReplicatedStorage").Systems.Character.Game.Sprinting).MaxStaming = s
+  end,
+})
+playerTab:Divider()
+playerTab:Slider({
+  Title = "Loss Stamina",
+  Value = { Min = 0, Max = 50, Default = 10 },
+  Callback = function(value75) asees = value75 end,
+})
+playerTab:Button({
+  Title = "Loss Stamina",
+  Callback = function()
+    local v77 = game
+    require(v77:GetService("ReplicatedStorage").Systems.Character.Game.Sprinting).StaminaLoss = asees
+  end,
+})
+playerTab:Divider()
+playerTab:Slider({
+  Title = "Sprint Stamina",
+  Value = { Min = 0, Max = 50, Default = 27 },
+  Callback = function(value76) aser = value76 end,
+})
+playerTab:Button({
+  Title = "Sprint Stamina",
+  Callback = function()
+    local v78 = game
+    require(v78:GetService("ReplicatedStorage").Systems.Character.Game.Sprinting).SprintSpeed = aser
+  end,
+})
+playerTab:Divider()
+playerTab:Toggle({
+  Title = "Infinite Stamina",
+  Callback = function(value77)
+    local live5 = require(replicatedStorage.Systems.Character.Game.Sprinting)
+    local heartbeat = runService.Heartbeat
+
+    local connect
+    connect = heartbeat:Connect(function()
+      if not value77 then
+        connect:Disconnect()
+        live5.StaminaLossDisabled = nil
+        return
+      end
+
+      function live5.StaminaLossDisabled()
+      end
+    end)
+  end,
+})
+playerTab:Section({ Title = "Filp" })
+playerTab:Button({
+  Title = "Script Frontfilp",
+  Desc = "script in filp.",
+  Callback = function()
+    local screenGui = Instance.new("ScreenGui")
+    local textButton = Instance.new("TextButton")
+
+    screenGui.Parent = coreGui
+    screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+
+    textButton.Parent = screenGui
+    textButton.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+    textButton.BorderColor3 = Color3.fromRGB(0, 0, 0)
+    textButton.BorderSizePixel = 0
+    textButton.Position = UDim2.new(0.168367356, 0, 0.473272473, 0)
+    textButton.Size = UDim2.new(0, 128, 0, 50)
+    textButton.Font = Enum.Font.SourceSans
+    textButton.Text = "FrontFilp"
+    textButton.TextColor3 = Color3.fromRGB(0, 0, 0)
+    textButton.TextScaled = true
+    textButton.TextSize = 14
+    textButton.TextWrapped = true
+
+    coroutine.wrap(function()
+      local instance = Instance.new("LocalScript", textButton)
+
+      function dragify(input)
+        dragToggle = nil
+        dragInput = nil
+        dragStart = nil
+
+        function updateInput(p2)
+          local v79 = p2.Position - dragStart
+          local new = UDim2.new
+          local scale = startPos.X.Scale
+          local offset = startPos.X.Offset
+          local x = v79.X
+          local scale2 = startPos.Y.Scale
+          local offset2 = startPos.Y.Offset
+          local y = v79.Y
+          local position = new(scale, offset + x, scale2, offset2 + y)
+
+          tweenService:Create(input, TweenInfo.new(0.25), { Position = position }):Play()
+        end
+
+        input.InputBegan:Connect(function(input2)
+          if (input2.UserInputType == Enum.UserInputType.MouseButton1
+              or input2.UserInputType == Enum.UserInputType.Touch)
+            and userInputService:GetFocusedTextBox() == nil then
+            dragToggle = true
+            dragStart = input2.Position
+            startPos = input.Position
+            input2.Changed:Connect(function()
+              if input2.UserInputState == Enum.UserInputState.End then
+                dragToggle = false
+              end
+            end)
+          end
+        end)
+        input.InputChanged:Connect(function(input3)
+          if input3.UserInputType == Enum.UserInputType.MouseMovement
+            or input3.UserInputType == Enum.UserInputType.Touch then
+            dragInput = input3
+          end
+        end)
+
+        userInputService.InputChanged:Connect(function(input4)
+          if input4 == dragInput and dragToggle then
+            updateInput(input4)
+          end
+        end)
+      end
+
+      dragify(instance.Parent)
+    end)()
+    coroutine.wrap(function()
+      Instance.new("LocalScript", textButton).Parent.MouseButton1Down:Connect(function()
+        local character33 = localPlayer.Character
+        local v80 = character33.Humanoid
+        local animator = v80.Animator
+        local humanoidRootPart33 = character33.HumanoidRootPart
+
+        if animator then
+          for _, value78 in pairs(animator:GetPlayingAnimationTracks()) do
+            value78:Stop()
+          end
+        end
+
+        v80:ChangeState(Enum.HumanoidStateType.Physics)
+        v80:SetStateEnabled(Enum.HumanoidStateType.FallingDown, false)
+        v80:SetStateEnabled(Enum.HumanoidStateType.Freefall, false)
+        v80:SetStateEnabled(Enum.HumanoidStateType.Running, false)
+        v80:SetStateEnabled(Enum.HumanoidStateType.Seated, false)
+        v80:SetStateEnabled(Enum.HumanoidStateType.Climbing, false)
+
+        local cframe = humanoidRootPart33.CFrame
+        local lookVector = cframe.LookVector
+        local vector = Vector3.new(0, 1, 0)
+
+        task.spawn(function()
+          local v81 = tick()
+
+          for k = 1, 120 do
+            local v82 = k / 120
+            local position2 = cframe.Position
+            local rotation = cframe.Rotation
+            local cframe2 = CFrame.Angles(-math.rad(k * 3), 0, 0)
+
+            humanoidRootPart33.CFrame = CFrame.new(
+              position2 + lookVector * (35 * v82) + vector * (4 * (v82 - v82 ^ 2) * 10)
+            ) * (rotation * cframe2)
+            local v83 = tick()
+            local v84 = 0.0037500000000000003 * k - (v83 - v81)
+
+            if v84 > 0 then
+              task.wait(v84)
+            end
+          end
+
+          humanoidRootPart33.CFrame = CFrame.new(cframe.Position + lookVector * 35)
+            * cframe.Rotation
+
+          v80:SetStateEnabled(Enum.HumanoidStateType.FallingDown, true)
+          v80:SetStateEnabled(Enum.HumanoidStateType.Freefall, true)
+          v80:SetStateEnabled(Enum.HumanoidStateType.Running, true)
+          v80:SetStateEnabled(Enum.HumanoidStateType.Seated, true)
+          v80:SetStateEnabled(Enum.HumanoidStateType.Climbing, true)
+          v80:ChangeState(Enum.HumanoidStateType.Running)
+        end)
+      end)
+    end)()
+  end,
+})
+playerTab:Button({
+  Title = "Script Backfilp",
+  Desc = "script in filp.",
+  Callback = function()
+    local screenGui2 = Instance.new("ScreenGui")
+    local textButton2 = Instance.new("TextButton")
+
+    screenGui2.Parent = coreGui
+    screenGui2.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+
+    textButton2.Parent = screenGui2
+    textButton2.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+    textButton2.BorderColor3 = Color3.fromRGB(0, 0, 0)
+    textButton2.BorderSizePixel = 0
+    textButton2.Position = UDim2.new(0.168367356, 0, 0.473272473, 0)
+    textButton2.Size = UDim2.new(0, 128, 0, 50)
+    textButton2.Font = Enum.Font.SourceSans
+    textButton2.Text = "Backfilp"
+    textButton2.TextColor3 = Color3.fromRGB(0, 0, 0)
+    textButton2.TextScaled = true
+    textButton2.TextSize = 14
+    textButton2.TextWrapped = true
+
+    coroutine.wrap(function()
+      local instance2 = Instance.new("LocalScript", textButton2)
+
+      function dragify(input5)
+        dragToggle = nil
+        dragInput = nil
+        dragStart = nil
+
+        function updateInput(p3)
+          local v85 = p3.Position - dragStart
+          local new2 = UDim2.new
+          local scale3 = startPos.X.Scale
+          local offset3 = startPos.X.Offset
+          local x2 = v85.X
+          local scale4 = startPos.Y.Scale
+          local offset4 = startPos.Y.Offset
+          local y2 = v85.Y
+          local position3 = new2(scale3, offset3 + x2, scale4, offset4 + y2)
+
+          tweenService:Create(input5, TweenInfo.new(0.25), { Position = position3 }):Play()
+        end
+
+        input5.InputBegan:Connect(function(input6)
+          if (input6.UserInputType == Enum.UserInputType.MouseButton1
+              or input6.UserInputType == Enum.UserInputType.Touch)
+            and userInputService:GetFocusedTextBox() == nil then
+            dragToggle = true
+            dragStart = input6.Position
+            startPos = input5.Position
+            input6.Changed:Connect(function()
+              if input6.UserInputState == Enum.UserInputState.End then
+                dragToggle = false
+              end
+            end)
+          end
+        end)
+        input5.InputChanged:Connect(function(input7)
+          if input7.UserInputType == Enum.UserInputType.MouseMovement
+            or input7.UserInputType == Enum.UserInputType.Touch then
+            dragInput = input7
+          end
+        end)
+
+        userInputService.InputChanged:Connect(function(input8)
+          if input8 == dragInput and dragToggle then
+            updateInput(input8)
+          end
+        end)
+      end
+
+      dragify(instance2.Parent)
+    end)()
+    coroutine.wrap(function()
+      Instance.new("LocalScript", textButton2).Parent.MouseButton1Down:Connect(function()
+        local character34 = localPlayer.Character
+        local v86 = character34.Humanoid
+        local animator2 = v86.Animator
+        local humanoidRootPart34 = character34.HumanoidRootPart
+
+        if animator2 then
+          for _, value79 in pairs(animator2:GetPlayingAnimationTracks()) do
+            value79:Stop()
+          end
+        end
+
+        v86:ChangeState(Enum.HumanoidStateType.Physics)
+        v86:SetStateEnabled(Enum.HumanoidStateType.FallingDown, false)
+        v86:SetStateEnabled(Enum.HumanoidStateType.Freefall, false)
+        v86:SetStateEnabled(Enum.HumanoidStateType.Running, false)
+        v86:SetStateEnabled(Enum.HumanoidStateType.Seated, false)
+        v86:SetStateEnabled(Enum.HumanoidStateType.Climbing, false)
+
+        local cframe3 = humanoidRootPart34.CFrame
+        local lookVector2 = cframe3.LookVector
+        local vector2 = Vector3.new(0, 1, 0)
+
+        task.spawn(function()
+          local v87 = tick()
+
+          for m = 1, 120 do
+            local v88 = m / 120
+            local position4 = cframe3.Position
+            local rotation2 = cframe3.Rotation
+            local cframe4 = CFrame.Angles(-math.rad(m * 3), 0, 0)
+
+            humanoidRootPart34.CFrame = CFrame.new(
+              position4 + lookVector2 * (35 * v88) + vector2 * (4 * (v88 - v88 ^ 2) * 10)
+            ) * (rotation2 * cframe4)
+            local v89 = tick()
+            local v90 = 0.0037500000000000003 * m - (v89 - v87)
+
+            if v90 > 0 then
+              task.wait(v90)
+            end
+          end
+
+          humanoidRootPart34.CFrame = CFrame.new(cframe3.Position + lookVector2 * 35)
+            * cframe3.Rotation
+
+          v86:SetStateEnabled(Enum.HumanoidStateType.FallingDown, true)
+          v86:SetStateEnabled(Enum.HumanoidStateType.Freefall, true)
+          v86:SetStateEnabled(Enum.HumanoidStateType.Running, true)
+          v86:SetStateEnabled(Enum.HumanoidStateType.Seated, true)
+          v86:SetStateEnabled(Enum.HumanoidStateType.Climbing, true)
+          v86:ChangeState(Enum.HumanoidStateType.Running)
+        end)
+      end)
+    end)()
+  end,
+})
+playerTab:Divider()
+playerTab:Keybind({
+  Title = "Frontfilp",
+  Value = "F",
+  Callback = function()
+    local character35 = localPlayer.Character
+    local v91 = character35.Humanoid
+    local animator3 = v91.Animator
+    local humanoidRootPart35 = character35.HumanoidRootPart
+
+    if animator3 then
+      for _, value80 in pairs(animator3:GetPlayingAnimationTracks()) do
+        value80:Stop()
+      end
+    end
+
+    v91:ChangeState(Enum.HumanoidStateType.Physics)
+    v91:SetStateEnabled(Enum.HumanoidStateType.FallingDown, false)
+    v91:SetStateEnabled(Enum.HumanoidStateType.Freefall, false)
+    v91:SetStateEnabled(Enum.HumanoidStateType.Running, false)
+    v91:SetStateEnabled(Enum.HumanoidStateType.Seated, false)
+    v91:SetStateEnabled(Enum.HumanoidStateType.Climbing, false)
+
+    local cframe5 = humanoidRootPart35.CFrame
+    local lookVector3 = cframe5.LookVector
+    local vector3 = Vector3.new(0, 1, 0)
+
+    task.spawn(function()
+      local v92 = tick()
+
+      for n = 1, 120 do
+        local v93 = n / 120
+        local position5 = cframe5.Position
+        local rotation3 = cframe5.Rotation
+        local cframe6 = CFrame.Angles(-math.rad(n * 3), 0, 0)
+
+        humanoidRootPart35.CFrame = CFrame.new(
+          position5 + lookVector3 * (35 * v93) + vector3 * (4 * (v93 - v93 ^ 2) * 10)
+        ) * (rotation3 * cframe6)
+        local v94 = tick()
+        local v95 = 0.0037500000000000003 * n - (v94 - v92)
+
+        if v95 > 0 then
+          task.wait(v95)
+        end
+      end
+
+      humanoidRootPart35.CFrame = CFrame.new(cframe5.Position + lookVector3 * 35)
+        * cframe5.Rotation
+
+      v91:SetStateEnabled(Enum.HumanoidStateType.FallingDown, true)
+      v91:SetStateEnabled(Enum.HumanoidStateType.Freefall, true)
+      v91:SetStateEnabled(Enum.HumanoidStateType.Running, true)
+      v91:SetStateEnabled(Enum.HumanoidStateType.Seated, true)
+      v91:SetStateEnabled(Enum.HumanoidStateType.Climbing, true)
+      v91:ChangeState(Enum.HumanoidStateType.Running)
+    end)
+  end,
+})
+playerTab:Keybind({
+  Title = "Backfilp",
+  Value = "B",
+  Callback = function()
+    local character36 = localPlayer.Character
+    local v96 = character36.Humanoid
+    local animator4 = v96.Animator
+    local humanoidRootPart36 = character36.HumanoidRootPart
+
+    if animator4 then
+      for _, value81 in pairs(animator4:GetPlayingAnimationTracks()) do
+        value81:Stop()
+      end
+    end
+
+    v96:ChangeState(Enum.HumanoidStateType.Physics)
+    v96:SetStateEnabled(Enum.HumanoidStateType.FallingDown, false)
+    v96:SetStateEnabled(Enum.HumanoidStateType.Freefall, false)
+    v96:SetStateEnabled(Enum.HumanoidStateType.Running, false)
+    v96:SetStateEnabled(Enum.HumanoidStateType.Seated, false)
+    v96:SetStateEnabled(Enum.HumanoidStateType.Climbing, false)
+
+    local cframe7 = humanoidRootPart36.CFrame
+    local lookVector4 = cframe7.LookVector
+    local vector4 = Vector3.new(0, 1, 0)
+
+    task.spawn(function()
+      local v97 = tick()
+
+      for i6 = 1, 120 do
+        local v98 = i6 / 120
+        local position6 = cframe7.Position
+        local rotation4 = cframe7.Rotation
+        local cframe8 = CFrame.Angles(-math.rad(i6 * 3), 0, 0)
+
+        humanoidRootPart36.CFrame = CFrame.new(
+          position6 + lookVector4 * (35 * v98) + vector4 * (4 * (v98 - v98 ^ 2) * 10)
+        ) * (rotation4 * cframe8)
+        local v99 = tick()
+        local v100 = 0.0037500000000000003 * i6 - (v99 - v97)
+
+        if v100 > 0 then
+          task.wait(v100)
+        end
+      end
+
+      humanoidRootPart36.CFrame = CFrame.new(cframe7.Position + lookVector4 * 35)
+        * cframe7.Rotation
+
+      v96:SetStateEnabled(Enum.HumanoidStateType.FallingDown, true)
+      v96:SetStateEnabled(Enum.HumanoidStateType.Freefall, true)
+      v96:SetStateEnabled(Enum.HumanoidStateType.Running, true)
+      v96:SetStateEnabled(Enum.HumanoidStateType.Seated, true)
+      v96:SetStateEnabled(Enum.HumanoidStateType.Climbing, true)
+      v96:ChangeState(Enum.HumanoidStateType.Running)
+    end)
+  end,
+})
+playerTab:Section({ Title = "Others" })
+playerTab:Paragraph({
+  Title = "Warning",
+  Desc = "do not speed like faster, you we're kicked, just slower.",
+})
+playerTab:Slider({
+  Title = "Delay Walkspeed",
+  Value = { Min = 0, Max = 100, Default = 1 },
+  Callback = function(value82) ayamgoreng = value82 end,
+})
+playerTab:Toggle({
+  Title = "Enable/Disable Walkspeed",
+  Callback = function(value83)
+    if value83 then
+      players.LocalPlayer.Character.SpeedMultipliers.Sprinting.Value = ayamgoreng
+    else
+      players.LocalPlayer.Character.SpeedMultipliers.Sprinting.Value = 1
+    end
+  end,
+})
+playerTab:Divider()
+playerTab:Slider({
+  Title = "Delay Jumppower",
+  Value = { Min = 0, Max = 50, Default = 0 },
+  Callback = function(value84) ayamgorengs = value84 end,
+})
+playerTab:Toggle({
+  Title = "Enable/Disable Jumppower",
+  Callback = function(value85)
+    if value85 then
+      players.LocalPlayer.Character.Humanoid.JumpPower = ayamgorengs
+    else
+      players.LocalPlayer.Character.Humanoid.JumpPower = 0
+    end
+  end,
+})
+playerTab:Divider()
+playerTab:Slider({
+  Title = "Delay FOV Multipliers",
+  Value = { Min = 0, Max = 2, Default = 1 },
+  Callback = function(value86) ayamgorengss = value86 end,
+})
+playerTab:Toggle({
+  Title = "Enable/Disable FOV Multipliers",
+  Callback = function(value87)
+    if value87 then
+      players.LocalPlayer.Character.FOVMultipliers.FOVSetting.Value = ayamgorengss
+    else
+      players.LocalPlayer.Character.FOVMultipliers.FOVSetting.Value = 1
+    end
+  end,
+})
+playerTab:Divider()
+playerTab:Button({ Title = "Rejoin", Callback = function() end })
+
+visualsTab:Section({ Title = "ESP Color" })
+visualsTab:Colorpicker({
+  Title = "ESP Survivor Color",
+  Desc = "esp survivor to select if want color.",
+  Default = Color3.fromRGB(200, 98, 167),
+  Callback = function(value88) rd = value88 end,
+})
+visualsTab:Colorpicker({
+  Title = "ESP Killer Color",
+  Desc = "esp killer to select if want color.",
+  Default = Color3.fromRGB(74, 210, 231),
+  Callback = function(value89) rde = value89 end,
+})
+visualsTab:Colorpicker({
+  Title = "ESP John Doe Spike Color",
+  Desc = "esp John doe Spike to select if want color.",
+  Default = Color3.fromRGB(74, 210, 75),
+  Callback = function(value90) rdes = value90 end,
+})
+visualsTab:Colorpicker({
+  Title = "ESP Builderman Color",
+  Desc = "esp Builderman to select if want color.",
+  Default = Color3.fromRGB(255, 255, 75),
+  Callback = function(value91) rdese = value91 end,
+})
+visualsTab:Colorpicker({
+  Title = "ESP Npc 1x1x1x1 Color",
+  Desc = "esp Npc 1x1x1x1 to select if want color.",
+  Default = Color3.fromRGB(151, 146, 255),
+  Callback = function(value92) rdeses = value92 end,
+})
+visualsTab:Colorpicker({
+  Title = "ESP Npc C00lkidd Color",
+  Desc = "esp Npc C00lkidd to select if want color.",
+  Default = Color3.fromRGB(186, 255, 255),
+  Callback = function(value93) rdesese = value93 end,
+})
+visualsTab:Colorpicker({
+  Title = "ESP Generator Color",
+  Desc = "esp Generator to select if want color.",
+  Default = Color3.fromRGB(255, 255, 255),
+  Callback = function(value94) rdeseset = value94 end,
+})
+visualsTab:Colorpicker({
+  Title = "ESP Item Color",
+  Desc = "esp Item to select if want color.",
+  Default = Color3.fromRGB(67, 67, 67),
+  Callback = function(value95) rdesesete = value95 end,
+})
+visualsTab:Section({ Title = "ESP Original" })
+visualsTab:Toggle({
+  Title = "ESP Survivor",
+  Desc = "esp survivor to select.",
+  Callback = function(value96)
+    local function makeTextLabel(child)
+      if child:IsA("Model") and child:FindFirstChild("Head") then
+        local billboard = child.Head:FindFirstChild("billboard")
+        local hiThere = child:FindFirstChild("HiThere")
+
+        if value96 then
+          if not billboard then
+            local billboard2 = Instance.new("BillboardGui")
+            billboard2.Name = "billboard"
+            billboard2.Size = UDim2.new(0, 100, 0, 50)
+            billboard2.StudsOffset = Vector3.new(0, 2, 0)
+            billboard2.AlwaysOnTop = true
+            billboard2.Parent = child.Head
+
+            local instance3 = Instance.new("TextLabel", billboard2)
+            instance3.Size = UDim2.new(1, 0, 1, 0)
+            instance3.Text = child.Name
+            instance3.TextColor3 = Color3.new(1, 1, 1)
+            instance3.TextStrokeTransparency = 0
+            instance3.TextStrokeColor3 = Color3.new(0, 0, 0)
+            instance3.BackgroundTransparency = 1
+          end
+
+          if not hiThere then
+            local hiThere2 = Instance.new("Highlight")
+            hiThere2.Name = "HiThere"
+            hiThere2.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+            hiThere2.FillColor = Color3.fromRGB(rd)
+            hiThere2.Parent = child
+          end
+        else
+          if billboard then
+            billboard:Destroy()
+          end
+
+          if hiThere then
+            hiThere:Destroy()
+          end
+        end
+      end
+    end
+
+    for _, value97 in pairs(workspaceService.Players.Survivors:GetChildren()) do
+      makeTextLabel(value97)
+    end
+
+    workspaceService.Players.Survivors.ChildAdded:Connect(function(child2)
+      makeTextLabel(child2)
+    end)
+  end,
+})
+visualsTab:Toggle({
+  Title = "ESP Killer",
+  Desc = "esp killer to select.",
+  Callback = function(value98)
+    local function makeTextLabel2(child3)
+      if child3:IsA("Model") and child3:FindFirstChild("Head") then
+        local billboard3 = child3.Head:FindFirstChild("billboard")
+        local hiThere3 = child3:FindFirstChild("HiThere")
+
+        if value98 then
+          if not billboard3 then
+            local billboard4 = Instance.new("BillboardGui")
+            billboard4.Name = "billboard"
+            billboard4.Size = UDim2.new(0, 100, 0, 50)
+            billboard4.StudsOffset = Vector3.new(0, 2, 0)
+            billboard4.AlwaysOnTop = true
+            billboard4.Parent = child3.Head
+
+            local instance4 = Instance.new("TextLabel", billboard4)
+            instance4.Size = UDim2.new(1, 0, 1, 0)
+            instance4.Text = child3.Name
+            instance4.TextColor3 = Color3.new(1, 1, 1)
+            instance4.TextStrokeTransparency = 0
+            instance4.TextStrokeColor3 = Color3.new(0, 0, 0)
+            instance4.BackgroundTransparency = 1
+          end
+
+          if not hiThere3 then
+            local hiThere4 = Instance.new("Highlight")
+            hiThere4.Name = "HiThere"
+            hiThere4.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+            hiThere4.FillColor = Color3.fromRGB(rde)
+            hiThere4.Parent = child3
+          end
+        else
+          if billboard3 then
+            billboard3:Destroy()
+          end
+
+          if hiThere3 then
+            hiThere3:Destroy()
+          end
+        end
+      end
+    end
+
+    for _, value99 in pairs(workspaceService.Players.Killers:GetChildren()) do
+      makeTextLabel2(value99)
+    end
+
+    workspaceService.Players.Killers.ChildAdded:Connect(function(child4)
+      makeTextLabel2(child4)
+    end)
+  end,
+})
+visualsTab:Toggle({
+  Title = "ESP John Doe Spike",
+  Desc = "esp john doe spike to select.",
+  Callback = function(value100)
+    local function makeTextLabel3(child5)
+      if child5:IsA("Model") and child5:FindFirstChild("Head") then
+        local billboard5 = child5.Head:FindFirstChild("billboard")
+        local hiThere5 = child5:FindFirstChild("HiThere")
+
+        if value100 then
+          if not billboard5 then
+            local billboard6 = Instance.new("BillboardGui")
+            billboard6.Name = "billboard"
+            billboard6.Size = UDim2.new(0, 100, 0, 50)
+            billboard6.StudsOffset = Vector3.new(0, 2, 0)
+            billboard6.AlwaysOnTop = true
+            billboard6.Parent = child5.Head
+
+            local instance5 = Instance.new("TextLabel", billboard6)
+            instance5.Size = UDim2.new(1, 0, 1, 0)
+            instance5.Text = child5.Name
+            instance5.TextColor3 = Color3.new(1, 1, 1)
+            instance5.TextStrokeTransparency = 0
+            instance5.TextStrokeColor3 = Color3.new(0, 0, 0)
+            instance5.BackgroundTransparency = 1
+          end
+
+          if not hiThere5 then
+            local hiThere6 = Instance.new("Highlight")
+            hiThere6.Name = "HiThere"
+            hiThere6.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+            hiThere6.FillColor = Color3.fromRGB(rdes)
+            hiThere6.Parent = child5
+          end
+        else
+          if billboard5 then
+            billboard5:Destroy()
+          end
+
+          if hiThere5 then
+            hiThere5:Destroy()
+          end
+        end
+      end
+    end
+
+    for _, value101 in pairs(workspaceService.Map.Ingame.Spike:GetChildren()) do
+      makeTextLabel3(value101)
+    end
+
+    workspaceService.Map.Ingame.Spike.ChildAdded:Connect(function(child6)
+      makeTextLabel3(child6)
+    end)
+  end,
+})
+visualsTab:Toggle({
+  Title = "ESP Builderman dipenser",
+  Desc = "esp Builderman dipenser to select.",
+  Callback = function(value102)
+    local function makeTextLabel4(child7)
+      if child7:IsA("Model") and child7:FindFirstChild("Head") then
+        local billboard7 = child7.Head:FindFirstChild("billboard")
+        local hiThere7 = child7:FindFirstChild("HiThere")
+
+        if value102 then
+          if not billboard7 then
+            local billboard8 = Instance.new("BillboardGui")
+            billboard8.Name = "billboard"
+            billboard8.Size = UDim2.new(0, 100, 0, 50)
+            billboard8.StudsOffset = Vector3.new(0, 2, 0)
+            billboard8.AlwaysOnTop = true
+            billboard8.Parent = child7.Head
+
+            local instance6 = Instance.new("TextLabel", billboard8)
+            instance6.Size = UDim2.new(1, 0, 1, 0)
+            instance6.Text = child7.Name
+            instance6.TextColor3 = Color3.new(1, 1, 1)
+            instance6.TextStrokeTransparency = 0
+            instance6.TextStrokeColor3 = Color3.new(0, 0, 0)
+            instance6.BackgroundTransparency = 1
+          end
+
+          if not hiThere7 then
+            local hiThere8 = Instance.new("Highlight")
+            hiThere8.Name = "HiThere"
+            hiThere8.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+            hiThere8.FillColor = Color3.fromRGB(rdese)
+            hiThere8.Parent = child7
+          end
+        else
+          if billboard7 then
+            billboard7:Destroy()
+          end
+
+          if hiThere7 then
+            hiThere7:Destroy()
+          end
+        end
+      end
+    end
+
+    for _, value103 in pairs(workspaceService.Map.Ingame.BuildermanDispenser:GetChildren()) do
+      makeTextLabel4(value103)
+    end
+
+    workspaceService.Map.Ingame.BuildermanDispenser.ChildAdded:Connect(function(child8)
+      makeTextLabel4(child8)
+    end)
+  end,
+})
+visualsTab:Toggle({
+  Title = "ESP Npc 1x1x1x1",
+  Desc = "esp npc 1x1x1x1 to select.",
+  Callback = function(value104) end,
+})
+visualsTab:Toggle({
+  Title = "ESP Npc c00lkidd",
+  Desc = "esp npc c00lkidd to select.",
+  Callback = function(value105)
+    for _, value106 in pairs(workspaceService.Map.Ingame:GetChildren()) do
+      if value106:IsA("Model") then
+        local corruptNatureHighlight = value106:FindFirstChild("CorruptNatureHighlight")
+
+        if value105 then
+          if not corruptNatureHighlight then
+            if value106.Name == "HumanoidRootProjectile" or value106.Name == "PizzaDeliveryRig"
+              or value106.Name == "Bunny" or value106.Name == "Mafiaso1"
+              or value106.Name == "Mafiaso2" or value106.Name == "Mafiaso3" then
+              local corruptNatureHighlight2 = Instance.new("Highlight")
+              corruptNatureHighlight2.Name = "CorruptNatureHighlight"
+              corruptNatureHighlight2.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+              corruptNatureHighlight2.Color3 = Color3.fromRGB(rdesese)
+              corruptNatureHighlight2.Parent = value106
+            end
+          end
+        elseif corruptNatureHighlight then
+          corruptNatureHighlight:Destroy()
+        end
+      end
+    end
+  end,
+})
+visualsTab:Toggle({
+  Title = "ESP Generator",
+  Desc = "esp generator to select.",
+  Callback = function(value107)
+    local function makeHighlight(child9)
+      local progress
+
+      if child9.Name == "Generator" then
+        local generatorHighlight = child9:FindFirstChild("GeneratorHighlight")
+        progress = child9:FindFirstChild("Progress")
+
+        if value107 then
+          if not generatorHighlight then
+            local generatorHighlight2 = Instance.new("Highlight")
+            generatorHighlight2.Parent = child9
+            generatorHighlight2.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+            generatorHighlight2.Name = "GeneratorHighlight"
+            generatorHighlight2.Color3 = Color3.fromRGB(rdeseset)
+          end
+
+          if progress then
+            if progress.Value == 100 then
+              local generatorHighlight3 = child9:FindFirstChild("GeneratorHighlight")
+
+              if generatorHighlight3 then
+                generatorHighlight3:Destroy()
+              end
+
+              return
+            end
+
+            progress:GetPropertyChangedSignal("Value"):Connect(function()
+              if progress.Value == 100 then
+                local generatorHighlight4 = child9:FindFirstChild("GeneratorHighlight")
+
+                if generatorHighlight4 then
+                  generatorHighlight4:Destroy()
+                end
+              end
+            end)
+          end
+        else
+          if generatorHighlight then
+            generatorHighlight:Destroy()
+          end
+
+          return
+        end
+      end
+    end
+
+    for _, value108 in pairs(workspaceService.Map.Ingame.Map:GetChildren()) do
+      makeHighlight(value108)
+    end
+
+    workspaceService.Map.Ingame.Map.ChildAdded:Connect(function(child10)
+      makeHighlight(child10)
+    end)
+  end,
+})
+visualsTab:Toggle({
+  Title = "ESP Item",
+  Desc = "esp item to select.",
+  Callback = function(value109)
+    local function makeHighlight2(child11)
+      if value109 then
+        if not child11:FindFirstChild("ToolHighlight") then
+          local toolHighlight = Instance.new("Highlight")
+          toolHighlight.Name = "ToolHighlight"
+          toolHighlight.Parent = child11
+          toolHighlight.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+
+          if child11.Name == "Medkit" then
+            toolHighlight.FillColor = Color3.fromRGB(rdesesete)
+          elseif child11.Name == "BloxyCola" then
+            toolHighlight.FillColor = Color3.fromRGB(88, 57, 39)
+          end
+        end
+      else
+        local toolHighlight2 = child11:FindFirstChild("ToolHighlight")
+
+        if toolHighlight2 then
+          toolHighlight2:Destroy()
+        end
+      end
+    end
+
+    for _, value110 in pairs(workspaceService.Map.Ingame.Map:GetChildren()) do
+      if value110:IsA("Tool") then
+        makeHighlight2(value110)
+      end
+    end
+
+    workspaceService.Map.Ingame.Map.ChildAdded:Connect(function(child12)
+      if child12:IsA("Tool") then
+        makeHighlight2(child12)
+      end
+    end)
+  end,
+})
+
+aimbotTab:Section({ Title = "Survivor Aimbot" })
+aimbotTab:Toggle({
+  Title = "Aimbot Two Time",
+  Desc = "Knife to two time with aimbot.",
+  Callback = function(value111)
+    replicatedStorage.Modules.Network.RemoteEvent:FireServer(
+      "SetDevice", value111 and "Mobile" or "PC"
+    )
+  end,
+})
+
+local aimbotGuest1337, connect2
+
+aimbotTab:Toggle({
+  Title = "Aimbot Guest1337",
+  Desc = "hand to guest1337 with aimbot.",
+  Callback = function(value112)
+    if value112 then
+      connect2 = players.LocalPlayer.Character.HumanoidRootPart.ChildAdded:Connect(
+        function(child13)
+        if not value112 then
+          return
+        end
+
+        for _, value113 in pairs(map6) do
+          if child13.Name == value113 then
+            local killers = workspaceService.Players:FindFirstChild("Killers")
+
+            if killers then
+              local model = killers:FindFirstChildOfClass("Model")
+
+              if model and model:FindFirstChild("HumanoidRootPart") then
+                local humanoidRootPart37 = model.HumanoidRootPart
+                local humanoidRootPart38 = players.LocalPlayer.Character
+                  :FindFirstChild("HumanoidRootPart")
+
+                if humanoidRootPart38 then
+                  local count = 1
+
+                  while count <= 100 do
+                    task.wait(0.01)
+                    count = count + 1
+                    workspace.CurrentCamera.CFrame = CFrame.new(workspace
+                      .CurrentCamera.CFrame.Position, humanoidRootPart37.Position)
+                    humanoidRootPart38.CFrame = CFrame.lookAt(
+                      humanoidRootPart38.Position, humanoidRootPart37.Position
+                    )
+                  end
+                end
+              end
+            end
+          end
+        end
+      end
+      )
+    elseif aimbotGuest1337 then
+      aimbotGuest1337:Disconnect()
+      aimbotGuest1337 = nil
+    end
+  end,
+})
+aimbotTab:Toggle({
+  Title = "Aimbot Shedletsky",
+  Desc = "sword to shedletsky with aimbot.",
+  Callback = function(value114)
+    if value114 then
+      connect2 = players.LocalPlayer.Character.Sword.ChildAdded:Connect(function(child14)
+        if not value114 then
+          return
+        end
+
+        for _, value115 in pairs(map5) do
+          if child14.Name == value115 then
+            local killers2 = workspaceService.Players:FindFirstChild("Killers")
+
+            if killers2 then
+              local model2 = killers2:FindFirstChildOfClass("Model")
+
+              if model2 and model2:FindFirstChild("HumanoidRootPart") then
+                local humanoidRootPart39 = model2.HumanoidRootPart
+                local humanoidRootPart40 = players.LocalPlayer.Character
+                  :FindFirstChild("HumanoidRootPart")
+
+                if humanoidRootPart40 then
+                  local count2 = 1
+
+                  while count2 <= 100 do
+                    task.wait(0.01)
+                    count2 = count2 + 1
+                    workspace.CurrentCamera.CFrame = CFrame.new(workspace
+                      .CurrentCamera.CFrame.Position, humanoidRootPart39.Position)
+                    humanoidRootPart40.CFrame = CFrame.lookAt(
+                      humanoidRootPart40.Position, humanoidRootPart39.Position
+                    )
+                  end
+                end
+              end
+            end
+          end
+        end
+      end)
+    elseif connect2 then
+      connect2:Disconnect()
+      connect2 = nil
+    end
+  end,
+})
+
+local connect3
+
+aimbotTab:Toggle({
+  Title = "Aimbot Chance",
+  Desc = "gun to chance with aimbot.",
+  Callback = function(value116)
+    if value116 then
+      connect3 = players.LocalPlayer.Character.HumanoidRootPart.ChildAdded:Connect(
+        function(child15)
+        if not value116 then
+          return
+        end
+
+        for _, value117 in pairs(map2) do
+          if child15.Name == value117 then
+            local model3 = workspaceService.Players
+              :FindFirstChild("Killers"):FindFirstChildOfClass("Model")
+
+            if model3 and model3:FindFirstChild("HumanoidRootPart") then
+              local humanoidRootPart41 = model3.HumanoidRootPart
+              local humanoidRootPart42 = players.LocalPlayer.Character
+                :FindFirstChild("HumanoidRootPart")
+
+              if humanoidRootPart42 then
+                local count3 = 1
+
+                while count3 <= 100 do
+                  task.wait(0.01)
+                  count3 = count3 + 1
+                  workspace.CurrentCamera.CFrame = CFrame.new(workspace
+                    .CurrentCamera.CFrame.Position, humanoidRootPart41.Position)
+                  humanoidRootPart42.CFrame = CFrame.lookAt(
+                    humanoidRootPart42.Position,
+                    Vector3.new(
+                      humanoidRootPart41.Position.X, humanoidRootPart41.Position.Y,
+                      humanoidRootPart41.Position.Z
+                    )
+                  )
+                end
+              end
+            end
+          end
+        end
+      end
+      )
+    elseif connect3 then
+      connect3:Disconnect()
+      connect3 = nil
+    end
+  end,
+})
+aimbotTab:Section({ Title = "Killers Aimbot" })
+aimbotTab:Toggle({
+  Title = "Aimbot c00lkidd",
+  Desc = "hand to c00lkidd with aimbot.",
+  Callback = function(value118)
+    replicatedStorage.Modules.Network.RemoteEvent:FireServer(
+      "SetDevice", value118 and "Mobile" or "PC"
+    )
+  end,
+})
+aimbotTab:Toggle({
+  Title = "Aimbot Guest666",
+  Desc = "eat to guest666 with aimbot.",
+  Callback = function(value119)
+    replicatedStorage.Modules.Network.RemoteEvent:FireServer(
+      "SetDevice", value119 and "Mobile" or "PC"
+    )
+  end,
+})
+aimbotTab:Toggle({
+  Title = "Aimbot Nosferatu",
+  Desc = "bat to nosferatu with aimbot.",
+  Callback = function(value120)
+    replicatedStorage.Modules.Network.RemoteEvent:FireServer(
+      "SetDevice", value120 and "Mobile" or "PC"
+    )
+  end,
+})
+aimbotTab:Toggle({
+  Title = "Aimbot Noli",
+  Desc = "error generator to noli with aimbot.",
+  Callback = function(value121)
+    replicatedStorage.Modules.Network.RemoteEvent:FireServer(
+      "SetDevice", value121 and "Mobile" or "PC"
+    )
+  end,
+})
+
+local connect4
+aimbotTab:Toggle({
+  Title = "Aimbot John doe",
+  Desc = "spike to john doe with aimbot.",
+  Callback = function(value122)
+    if value122 then
+      connect4 = players.LocalPlayer.Character.HumanoidRootPart.ChildAdded:Connect(
+        function(child16)
+        if not value122 then
+          return
+        end
+
+        for _, value123 in pairs(map3) do
+          if child16.Name == value123 then
+            local list2 = {}
+
+            for _, value124 in pairs(players:GetPlayers()) do
+              if value124 ~= players.LocalPlayer then
+                local character37 = value124.Character
+
+                if character37 and character37:FindFirstChild("HumanoidRootPart") then
+                  table.insert(list2, character37)
+                end
+              end
+            end
+
+            local value125
+            local huge = math.huge
+
+            for _, value126 in pairs(list2) do
+              local humanoidRootPart43 = value126.HumanoidRootPart
+              local humanoidRootPart44 = players.LocalPlayer.Character
+                :FindFirstChild("HumanoidRootPart")
+
+              if humanoidRootPart44 then
+                local magnitude = (humanoidRootPart43.Position
+                  - humanoidRootPart44.Position).Magnitude
+
+                if magnitude < huge then
+                  value125 = value126
+                  huge = magnitude
+                end
+              end
+            end
+
+            if value125 then
+              local humanoidRootPart45 = value125.HumanoidRootPart
+              local humanoidRootPart46 = players.LocalPlayer.Character
+                :FindFirstChild("HumanoidRootPart")
+
+              if humanoidRootPart46 then
+                local count4 = 1
+
+                while count4 <= 330 do
+                  task.wait(0.01)
+                  count4 = count4 + 1
+                  workspace.CurrentCamera.CFrame = CFrame.new(workspace
+                    .CurrentCamera.CFrame.Position, humanoidRootPart45.Position)
+                  humanoidRootPart46.CFrame = CFrame.lookAt(
+                    humanoidRootPart46.Position,
+                    Vector3.new(
+                      humanoidRootPart45.Position.X, humanoidRootPart45.Position.Y,
+                      humanoidRootPart45.Position.Z
+                    )
+                  )
+                end
+              end
+            end
+          end
+        end
+      end
+      )
+    elseif connect4 then
+      connect4:Disconnect()
+      connect4 = nil
+    end
+  end,
+})
+local connect5
+aimbotTab:Toggle({
+  Title = "Aimbot 1x1x1x1",
+  Desc = "sword to 1x1x1x1 with aimbot.",
+  Callback = function(value127)
+    if value127 then
+      connect5 = players.LocalPlayer.Character.HumanoidRootPart.ChildAdded:Connect(
+        function(child17)
+      end
+      )
+    elseif connect5 then
+      connect5:Disconnect()
+      connect5 = nil
+    end
+  end,
+})
+local connect6
+aimbotTab:Toggle({
+  Title = "Aimbot Slasher",
+  Desc = "knife to slasher with aimbot.",
+  Callback = function(value128)
+    if value128 then
+      connect6 = players.LocalPlayer.Character.HumanoidRootPart.ChildAdded:Connect(
+        function(child18)
+        if not value128 then
+          return
+        end
+
+        for _, value129 in pairs(map4) do
+          if child18.Name == value129 then
+            local list3 = {}
+
+            for _, value130 in pairs(players:GetPlayers()) do
+              if value130 ~= players.LocalPlayer then
+                local character38 = value130.Character
+
+                if character38 and character38:FindFirstChild("HumanoidRootPart") then
+                  table.insert(list3, character38)
+                end
+              end
+            end
+
+            local value131
+            local huge2 = math.huge
+
+            for _, value132 in pairs(list3) do
+              local humanoidRootPart47 = value132.HumanoidRootPart
+              local humanoidRootPart48 = players.LocalPlayer.Character
+                :FindFirstChild("HumanoidRootPart")
+
+              if humanoidRootPart48 then
+                local magnitude2 = (humanoidRootPart47.Position
+                  - humanoidRootPart48.Position).Magnitude
+
+                if magnitude2 < huge2 then
+                  huge2 = magnitude2
+                  value131 = value132
+                end
+              end
+            end
+
+            if value131 then
+              local humanoidRootPart49 = value131.HumanoidRootPart
+              local humanoidRootPart50 = players.LocalPlayer.Character
+                :FindFirstChild("HumanoidRootPart")
+
+              if humanoidRootPart50 then
+                local count5 = 1
+
+                while count5 <= 70 do
+                  task.wait(0.01)
+                  count5 = count5 + 1
+                  humanoidRootPart50.CFrame = CFrame.lookAt(
+                    humanoidRootPart50.Position,
+                    Vector3.new(
+                      humanoidRootPart49.Position.X, humanoidRootPart49.Position.Y,
+                      humanoidRootPart49.Position.Z
+                    )
+                  )
+                end
+              end
+            end
+          end
+        end
+      end
+      )
+    elseif connect6 then
+      connect6:Disconnect()
+      connect6 = nil
+    end
+  end,
+})
+combatTab:Section({ Title = "Survivor Combat" })
+local localPlayer2 = players.LocalPlayer
+local playerGui = localPlayer2:WaitForChild("PlayerGui")
+local defaultChatSystemChatEvents = replicatedStorage:FindFirstChild("DefaultChatSystemChatEvents")
+
+if defaultChatSystemChatEvents then
+  defaultChatSystemChatEvents:FindFirstChild("SayMessageRequest")
+end
+
+local v101 = {
+  "126830014841198", "126355327951215", "121086746534252", "18885909645", "98456918873918",
+  "105458270463374", "83829782357897", "125403313786645", "118298475669935", "82113744478546",
+  "70371667919898", "99135633258223", "97167027849946", "109230267448394", "139835501033932",
+  "126896426760253", "109667959938617", "126681776859538", "129976080405072", "121293883585738",
+  "81639435858902", "137314737492715", "92173139187970", "122709416391", "879895330952",
+}
+local autoBlock = false
+local v102 = 0
+local v103 = {}
+local v104 = v102 or 0
+local v105 = {
+  c00lkidd = 0,
+  jason = 0.013,
+  slasher = 0.01,
+  ["1x1x1x1"] = 0.15,
+  johndoe = 0.33,
+  noli = 0.15,
+}
+local flag = false
+local list4 = { "c00lkidd", "Jason", "JohnDoe", "1x1x1x1", "Noli", "Slasher", "Sixer" }
+local autoPunch = false
+local killers3 = workspace:WaitForChild("Players"):WaitForChild("Killers")
+local v106 = 0
+local v107 = 0
+local v108 = { "72722244508749", "96959123077498", "95802026624883" }
+local v109 = {
+  "87259391926321", "140703210927645", "136007065400978", "136007065400978", "129843313690921",
+  "129843313690921", "86709774283672", "87259391926321", "129843313690921", "129843313690921",
+  "108807732150251", "138040001965654", "86096387000557", "86096387000557",
+}
+local animator5
+
+local function f2()
+  local character39 = localPlayer2.Character
+
+  if not character39 then
+    animator5 = nil
+    return
+  end
+
+  local v110 = character39:FindFirstChildOfClass("Humanoid")
+
+  if v110 then
+    animator5 = v110:FindFirstChildOfClass("Animator") or nil
+  else
+    animator5 = nil
+  end
+end
+
+local v111 = { "106014898528300" }
+
+localPlayer2.CharacterAdded:Connect(function(character40)
+  task.wait(0.5)
+  f2()
+end)
+local playerGui2 = playerGui
+local punch, block, charges, cooldownTime
+
+local function findFirstChild()
+  playerGui2 = localPlayer2:FindFirstChild("PlayerGui") or playerGui
+  local mainUI = playerGui2 and playerGui2:FindFirstChild("MainUI")
+
+  if mainUI then
+    local abilityContainer = mainUI:FindFirstChild("AbilityContainer")
+    punch = abilityContainer and abilityContainer:FindFirstChild("Punch")
+    block = abilityContainer and abilityContainer:FindFirstChild("Block")
+
+    if abilityContainer then
+      abilityContainer:FindFirstChild("Charge")
+    end
+
+    if abilityContainer then
+      abilityContainer:FindFirstChild("Clone")
+    end
+
+    charges = punch and punch:FindFirstChild("Charges")
+    cooldownTime = block and block:FindFirstChild("CooldownTime")
+  else
+    punch = nil
+    block = nil
+    charges = nil
+    cooldownTime = nil
+  end
+end
+
+findFirstChild()
+
+if playerGui2 then
+  playerGui2.ChildAdded:Connect(function(child19)
+    if child19.Name == "MainUI" then
+      task.delay(0.02, findFirstChild)
+    end
+  end)
+end
+
+local v112 = -0.3
+
+local function f3(humanoidRootPart51, humanoidRootPart52)
+  local v113 = humanoidRootPart51.Position.X - humanoidRootPart52.Position.X
+  local v114 = humanoidRootPart51.Position.Y - humanoidRootPart52.Position.Y
+  local v115 = humanoidRootPart51.Position.Z - humanoidRootPart52.Position.Z
+  local root = math.sqrt(v113 * v113 + v114 * v114 + v115 * v115)
+
+  if root == 0 then
+    return true
+  end
+
+  local v116 = 1 / root
+  local lookVector5 = humanoidRootPart52.CFrame.LookVector
+
+  return lookVector5.X * (v113 * v116) + lookVector5.Y * (v114 * v116)
+      + lookVector5.Z * (v115 * v116)
+    > (v112 or -0.3)
+end
+
+local live6 = {}
+local findFirstChild2
+
+local function makeCylinderHandleAdornment(key3)
+  if not key3 or not key3:IsA("Model") then
+    return
+  end
+
+  if live6[key3] then
+    return
+  end
+
+  local humanoidRootPart53 = key3:FindFirstChild("HumanoidRootPart")
+
+  if not humanoidRootPart53 then
+    return
+  end
+
+  local facingCheckVisual = Instance.new("CylinderHandleAdornment")
+  facingCheckVisual.Name = "FacingCheckVisual"
+  facingCheckVisual.Adornee = humanoidRootPart53
+  facingCheckVisual.AlwaysOnTop = true
+  facingCheckVisual.ZIndex = 2
+  facingCheckVisual.Transparency = 0.55
+  facingCheckVisual.Color3 = Color3.fromRGB(0, 255, 0)
+  facingCheckVisual.Parent = humanoidRootPart53
+
+  live6[key3] = facingCheckVisual
+  findFirstChild2(key3, facingCheckVisual)
+end
+
+function findFirstChild2(instance7, instance8)
+  if not (instance7 and instance8 and instance8.Parent) then
+    return
+  end
+
+  local humanoidRootPart54 = instance7:FindFirstChild("HumanoidRootPart")
+
+  if not humanoidRootPart54 then
+    return
+  end
+
+  local clamped = math.clamp(v112 or -0.3, -1, 1)
+  local v117 = math.acos(clamped) / math.pi
+
+  instance8.Radius = math.max(1, 18 * (0.2 + 0.8 * v117))
+  instance8.Height = 0.12
+
+  local y3 = humanoidRootPart54.Size.Y
+  instance8.CFrame = CFrame.new(0, -(y3 / 2 + 0.05), -(18 * (0.35 + 0.15 * v117)))
+    * CFrame.Angles(math.rad(90), 0, 0)
+  local humanoidRootPart55 = localPlayer2.Character
+    and localPlayer2.Character:FindFirstChild("HumanoidRootPart")
+  local v118 = false
+  local v119 = false
+
+  if humanoidRootPart55 and humanoidRootPart54 then
+    v118 = (humanoidRootPart54.Position - humanoidRootPart55.Position).Magnitude <= 18
+    v119 = type(f3) == "function" and f3(humanoidRootPart55, humanoidRootPart54)
+  end
+
+  if v118 and v119 then
+    instance8.Color3 = Color3.fromRGB(0, 255, 0)
+    instance8.Transparency = 0.4
+  else
+    instance8.Color3 = Color3.fromRGB(255, 255, 0)
+    instance8.Transparency = 0.85
+  end
+end
+
+local function destroy(child20)
+  local instance9 = live6[child20]
+
+  if instance9 then
+    instance9:Destroy()
+    live6[child20] = nil
+  end
+end
+
+local function getChildren()
+  for _, value133 in ipairs(killers3:GetChildren()) do
+    destroy(value133)
+  end
+end
+
+runService.RenderStepped:Connect(function()
+  for key4, value134 in pairs(live6) do
+    if not key4.Parent or not key4:FindFirstChild("HumanoidRootPart") then
+      destroy(key4)
+    else
+      findFirstChild2(key4, value134)
+    end
+  end
+end)
+
+killers3.ChildAdded:Connect(function(child21) end)
+killers3.ChildRemoved:Connect(function(child22) destroy(child22) end)
+
+local live7 = {}
+
+local function destroy2(child23)
+  if live7[child23] then
+    live7[child23]:Destroy()
+    live7[child23] = nil
+  end
+end
+
+local function makeCylinderHandleAdornment2(key5)
+  if not key5:FindFirstChild("HumanoidRootPart") then
+    return
+  end
+
+  if live7[key5] then
+    return
+  end
+
+  local humanoidRootPart56 = key5.HumanoidRootPart
+
+  local killerDetectionCircle = Instance.new("CylinderHandleAdornment")
+  killerDetectionCircle.Name = "KillerDetectionCircle"
+  killerDetectionCircle.Adornee = humanoidRootPart56
+  killerDetectionCircle.Color3 = Color3.fromRGB(255, 0, 0)
+  killerDetectionCircle.AlwaysOnTop = true
+  killerDetectionCircle.ZIndex = 1
+  killerDetectionCircle.Transparency = 0.6
+  killerDetectionCircle.Radius = 18
+  killerDetectionCircle.Height = 0.12
+
+  local y4 = humanoidRootPart56.Size.Y
+
+  killerDetectionCircle.CFrame = CFrame.new(0, -(y4 / 2 + 0.05), 0)
+    * CFrame.Angles(math.rad(90), 0, 0)
+  killerDetectionCircle.Parent = humanoidRootPart56
+
+  live7[key5] = killerDetectionCircle
+end
+
+local function getChildren2()
+  for _, value135 in ipairs(killers3:GetChildren()) do
+    destroy2(value135)
+  end
+end
+
+runService.RenderStepped:Connect(function()
+  for _, value136 in pairs(live7) do
+    if value136 and value136.Parent then
+      value136.Radius = 18
+    end
+  end
+end)
+
+killers3.ChildAdded:Connect(function(child24) end)
+killers3.ChildRemoved:Connect(function(child25) destroy2(child25) end)
+
+local function f4(p4, p5, p6)
+  starterGui:SetCore("SendNotification", {
+    Title = p4 or "Hello",
+    Text = p5 or "hi",
+    Duration = p6 or 4,
+  })
+end
+
+localPlayer2.CharacterAdded:Connect(function() task.delay(0.5, findFirstChild) end)
+
+local function findFirstChild3()
+  local character41 = localPlayer2.Character
+  local humanoidRootPart57 = character41 and character41:FindFirstChild("HumanoidRootPart")
+
+  if not humanoidRootPart57 then
+    return nil
+  end
+
+  local value137
+  local huge3 = math.huge
+
+  for _, value138 in ipairs(killers3:GetChildren()) do
+    if value138 and value138:IsA("Model") then
+      local humanoidRootPart58 = value138:FindFirstChild("HumanoidRootPart")
+
+      if humanoidRootPart58 then
+        local magnitude3 = (humanoidRootPart58.Position - humanoidRootPart57.Position).Magnitude
+
+        if magnitude3 < huge3 then
+          huge3 = magnitude3
+          value137 = value138
+        end
+      end
+    end
+  end
+
+  return value137
+end
+
+local function format(tab)
+  if not tab then
+    if v102 ~= v104 then
+      v102 = v104
+      print(("Auto-DBTFBPS: no killer -> restore antiFlickDelay = %s"):format(tostring(v102)))
+    end
+
+    return
+  end
+
+  local v120 = v105[(tostring(tab.Name) or ""):lower()]
+
+  if v120 ~= nil then
+    if v102 ~= v120 then
+      v102 = v120
+      print(("Auto-DBTFBPS: matched killer '%s' -> antiFlickDelay = %s"):format(
+        tab.Name, tostring(v120)
+      ))
+    end
+  elseif v102 ~= v104 then
+    v102 = v104
+    print(("Auto-DBTFBPS: killer '%s' not mapped -> restore antiFlickDelay = %s"):format(
+      tab.Name, tostring(v104)
+    ))
+  end
+end
+
+runService.Heartbeat:Connect(function(delta) end)
+
+local function f5()
+end
+
+killers3.ChildAdded:Connect(function() task.delay(0.05, f5) end)
+killers3.ChildRemoved:Connect(function() task.delay(0.05, f5) end)
+
+local v121 = type(v111) == "table" and v111 or {}
+local v122 = false
+local flag2 = false
+local live8 = {}
+
+local function f6(key6)
+  if not key6 then
+    return
+  end
+
+  local v123 = live8[key6]
+
+  if not v123 then
+    return
+  end
+
+  pcall(function()
+    if v123.WalkSpeed ~= nil then
+      key6.WalkSpeed = v123.WalkSpeed
+    end
+
+    if v123.JumpPower ~= nil then
+      if not pcall(function() key6.JumpPower = v123.JumpPower end) then
+        pcall(function() key6.JumpHeight = v123.JumpPower end)
+      end
+    end
+
+    if v123.AutoRotate ~= nil then
+      pcall(function() key6.AutoRotate = v123.AutoRotate end)
+    end
+
+    if v123.PlatformStand ~= nil then
+      key6.PlatformStand = v123.PlatformStand
+    end
+  end)
+  live8[key6] = nil
+end
+
+local function getHumanoid()
+  if not localPlayer2 or not localPlayer2.Character then
+    return nil
+  end
+
+  return localPlayer2.Character:FindFirstChildOfClass("Humanoid")
+end
+
+local connect7, f7
+
+local function connect8()
+  if flag2 then
+    return
+  end
+
+  local v124 = getHumanoid()
+
+  if not v124 then
+    return
+  end
+
+  flag2 = true
+  f7(v124)
+  pcall(function()
+    v124.WalkSpeed = 60
+    v124.AutoRotate = false
+  end)
+  connect7 = runService.RenderStepped:Connect(function()
+    local v125 = getHumanoid()
+    local humanoidRootPart59 = v125 and v125.Parent
+      and v125.Parent:FindFirstChild("HumanoidRootPart")
+
+    if not v125 or not humanoidRootPart59 then
+      return
+    end
+
+    pcall(function()
+      v125.WalkSpeed = 60
+      v125.AutoRotate = false
+    end)
+    local lookVector6 = humanoidRootPart59.CFrame.LookVector
+    local vector5 = Vector3.new(lookVector6.X, 0, lookVector6.Z)
+
+    if vector5.Magnitude > 0 then
+      v125:Move(vector5.Unit)
+    else
+      v125:Move(Vector3.new(0, 0, 0))
+    end
+  end)
+end
+
+function f7(key7)
+  if not key7 then
+    return
+  end
+
+  if live8[key7] then
+    return
+  end
+
+  local v126 = {}
+  pcall(function()
+    v126.WalkSpeed = key7.WalkSpeed
+
+    if not pcall(function() v126.JumpPower = key7.JumpPower end) then
+      pcall(function() v126.JumpPower = key7.JumpHeight end)
+    end
+
+    local ok2, autoRotate = pcall(function() return key7.AutoRotate end)
+
+    if ok2 then
+      v126.AutoRotate = autoRotate
+    end
+
+    v126.PlatformStand = key7.PlatformStand
+  end)
+  live8[key7] = v126
+end
+
+local function f8()
+  local v127 = getHumanoid()
+
+  if not v127 then
+    return false
+  end
+
+  for _, value139 in ipairs(v127:GetPlayingAnimationTracks()) do
+    local ok3, result2 = pcall(function()
+      return tostring(value139.Animation and value139.Animation.AnimationId or ""):match("%d+")
+    end)
+
+    if ok3 and result2 and result2 ~= "" then
+      if v121 and table.find(v121, result2) then
+        return true
+      end
+
+      if type(false) == "boolean" and false and tostring("") ~= "" then
+        if tostring(result2) == tostring("") then
+          return true
+        end
+      end
+    end
+  end
+
+  return false
+end
+
+local function f9()
+  if not flag2 then
+    return
+  end
+
+  flag2 = false
+
+  if connect7 then
+    pcall(function() connect7:Disconnect() end)
+    connect7 = nil
+  end
+
+  local v128 = getHumanoid()
+
+  if v128 then
+    pcall(function()
+      f6(v128)
+      humanoid:Move(Vector3.new(0, 0, 0))
+    end)
+  end
+end
+
+runService.RenderStepped:Connect(function()
+  if not v122 then
+    if flag2 then
+      f9()
+    end
+
+    return
+  end
+
+  if not getHumanoid() then
+    if flag2 then
+      f9()
+    end
+
+    return
+  end
+
+  if flag2 then
+    f9()
+  end
+end)
+localPlayer2.CharacterAdded:Connect(function(character42)
+  task.spawn(function()
+    if character42:WaitForChild("Humanoid", 2) then
+    end
+  end)
+end)
+
+function _G.ControlCharge_SetEnabled(p7)
+  v122 = p7 and true or false
+
+  if not v122 and flag2 then
+    f9()
+  end
+end
+
+_G.ControlCharge_DashSpeed = _G.ControlCharge_DashSpeed or 60
+_G.ControlCharge_CustomEnabled = _G.ControlCharge_CustomEnabled or false
+_G.ControlCharge_CustomAnimId = _G.ControlCharge_CustomAnimId or ""
+
+local function findFirstChild4(child26)
+  if child26:FindFirstChild("ESP_Highlight") then
+    child26.ESP_Highlight:Destroy()
+  end
+
+  if child26:FindFirstChild("ESP_Billboard") then
+    child26.ESP_Billboard:Destroy()
+  end
+end
+
+local function makeTextLabel5(text)
+  if not text:IsA("Model") then
+    return
+  end
+
+  if not text:FindFirstChild("HumanoidRootPart") then
+    return
+  end
+
+  if not players:GetPlayerFromCharacter(text) then
+    return
+  end
+
+  if text:FindFirstChild("ESP_Highlight") then
+    return
+  end
+
+  local espHighlight = Instance.new("Highlight")
+  espHighlight.Name = "ESP_Highlight"
+  espHighlight.FillColor = Color3.fromRGB(255, 0, 0)
+  espHighlight.OutlineColor = Color3.fromRGB(255, 255, 255)
+  espHighlight.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+  espHighlight.Adornee = text
+  espHighlight.Parent = text
+
+  local espBillboard = Instance.new("BillboardGui")
+  espBillboard.Name = "ESP_Billboard"
+  espBillboard.Size = UDim2.new(0, 100, 0, 50)
+  espBillboard.AlwaysOnTop = true
+  espBillboard.Adornee = text:FindFirstChild("HumanoidRootPart")
+  espBillboard.Parent = text
+
+  local espText = Instance.new("TextLabel")
+  espText.Name = "ESP_Text"
+  espText.Size = UDim2.new(1, 0, 1, 0)
+  espText.BackgroundTransparency = 1
+  espText.TextColor3 = Color3.fromRGB(255, 0, 0)
+  espText.TextScaled = true
+  espText.Font = Enum.Font.SourceSansBold
+  espText.Text = text.Name
+  espText.Parent = espBillboard
+end
+
+local function getChildren3()
+  for _, value140 in pairs(killers3:GetChildren()) do
+    findFirstChild4(value140)
+  end
+end
+
+killers3.ChildAdded:Connect(function(child27) end)
+local v129
+
+local function makeAnimation(message, p8)
+  if not v129 then
+    warn("Humanoid missing")
+    return
+  end
+
+  if not message or message == "" then
+    warn("No animation ID provided")
+    return
+  end
+
+  local v130 = tick()
+
+  if v130 - (p8 and v107 or v106) < 1 then
+    return
+  end
+
+  for _, value141 in ipairs(v129:GetPlayingAnimationTracks()) do
+    local d = tostring(value141.Animation and value141.Animation.AnimationId):match("%d+")
+
+    if table.find(p8 and v109 or v108, d) then
+      pcall(function() value141:Stop() end)
+    end
+  end
+
+  local animation33 = Instance.new("Animation")
+  animation33.AnimationId = "rbxassetid://" .. message
+
+  local ok4, result3 = pcall(function() return v129:LoadAnimation(animation33) end)
+
+  if ok4 and result3 then
+    print("? Playing custom " .. (p8 and "punch" or "block") .. " animation:", message)
+    result3:Play()
+
+    if p8 then
+      v107 = v130
+    else
+      v106 = v130
+    end
+
+    task.delay(p8 and 2.7 or 2, function()
+      pcall(function()
+        if result3 and result3.IsPlaying then
+          result3:Stop()
+        end
+      end)
+    end)
+  else
+    warn("? Failed to load or play custom animation: " .. tostring(message))
+  end
+end
+
+killers3.ChildRemoved:Connect(function(child28) findFirstChild4(child28) end)
+runService.RenderStepped:Connect(function() end)
+
+local function fireServer()
+  replicatedStorage:WaitForChild("Modules"):WaitForChild("Network")
+    :WaitForChild("RemoteEvent"):FireServer(unpack({ "UseActorAbility", "Block" }))
+end
+
+local function fireServer2()
+  replicatedStorage:WaitForChild("Modules"):WaitForChild("Network")
+    :WaitForChild("RemoteEvent"):FireServer(unpack({ "UseActorAbility", "Punch" }))
+end
+
+coroutine.wrap(function()
+  while true do
+    runService.Heartbeat:Wait()
+  end
+end)()
+
+local function f10(text2)
+  if not text2 or text2:match("^%s*$") then
+    return
+  end
+
+  textChatService.TextChannels.RBXGeneral:SendAsync(text2)
+end
+
+local live9 = {}
+local live10 = {}
+
+local function findFirstChild5(p9)
+  local killers4 = workspace:FindFirstChild("Players")
+    and workspace.Players:FindFirstChild("Killers")
+
+  if not killers4 then
+    return nil
+  end
+
+  local humanoidRootPart60 = localPlayer2.Character
+    and localPlayer2.Character:FindFirstChild("HumanoidRootPart")
+
+  if not humanoidRootPart60 then
+    return nil
+  end
+
+  local huge4 = p9 or math.huge
+  local humanoidRootPart61
+  local v131 = huge4
+
+  for _, value142 in ipairs(killers4:GetChildren()) do
+    local humanoidRootPart62 = value142:FindFirstChild("HumanoidRootPart")
+
+    if humanoidRootPart62 then
+      local magnitude4 = (humanoidRootPart62.Position - humanoidRootPart60.Position).Magnitude
+
+      if magnitude4 < v131 then
+        humanoidRootPart61 = humanoidRootPart62
+        v131 = magnitude4
+      end
+    end
+  end
+
+  return humanoidRootPart61
+end
+
+local function f11(p10, p11)
+  if not (p10 and p11) then
+    return false
+  end
+
+  local pointToObjectSpace = p10.CFrame:PointToObjectSpace(p11)
+  local v132 = p10.Size * 0.5
+
+  return math.abs(pointToObjectSpace.X) <= v132.X + 0.001
+    and math.abs(pointToObjectSpace.Y) <= v132.Y + 0.001
+    and math.abs(pointToObjectSpace.Z) <= v132.Z + 0.001
+end
+
+local match = string.match
+
+local function getPosition(object)
+  if not object then
+    return nil
+  end
+
+  local parent = object.Parent
+
+  if parent then
+    if parent:IsA("BasePart") then
+      return parent.Position, parent
+    elseif parent:IsA("Attachment") then
+      local parent2 = parent.Parent
+
+      if parent2 and parent2:IsA("BasePart") then
+        return parent2.Position, parent2
+      end
+    end
+  end
+
+  if killers3 and object:IsDescendantOf(killers3) then
+    local findFirstChildWhichIsA = (parent or object):FindFirstChildWhichIsA("BasePart", true)
+
+    if findFirstChildWhichIsA then
+      return findFirstChildWhichIsA.Position, findFirstChildWhichIsA
+    end
+  end
+
+  return nil, nil
+end
+
+local function getModel(p12)
+  if not p12 then
+    return nil
+  end
+
+  local model4 = p12:FindFirstAncestorOfClass("Model")
+
+  if model4 and model4:FindFirstChildOfClass("Humanoid") then
+    return model4
+  end
+
+  return nil
+end
+
+local v133 = tostring
+
+local function f12(p13)
+  if not p13 then
+    return nil
+  end
+
+  local soundId = p13.SoundId
+
+  if not soundId then
+    return nil
+  end
+
+  local v134 = type(soundId) == "string" and soundId or v133(soundId)
+  local v135 = match(v134, "rbxassetid://(%d+)") or match(v134, "://(%d+)")
+    or match(v134, "^(%d+)$")
+
+  if v135 and #v135 > 0 then
+    return v135
+  end
+
+  local v136 = match(v134, "[&%?]hash=([^&]+)")
+
+  if v136 then
+    return "&hash=" .. v136
+  end
+
+  local v137 = match(v134, "rbxasset://sounds/.+")
+
+  if v137 then
+    return v137
+  end
+
+  return nil
+end
+
+runService.RenderStepped:Connect(function(delta2)
+  if delta2 <= 0 then
+    return
+  end
+
+  local killers5 = workspace:FindFirstChild("Players")
+    and workspace.Players:FindFirstChild("Killers")
+
+  if not killers5 then
+    return
+  end
+
+  for _, value143 in ipairs(killers5:GetChildren()) do
+    if value143 and value143.Parent then
+      local humanoidRootPart63 = value143:FindFirstChild("HumanoidRootPart")
+
+      if humanoidRootPart63 then
+        local v138 = v103[value143]
+
+        local v139 = v138
+        v139 = v138 or {
+          prevPos = humanoidRootPart63.Position,
+          prevLook = humanoidRootPart63.CFrame.LookVector,
+          vel = Vector3.new(),
+          angVel = 0,
+        }
+
+        local v140 = (humanoidRootPart63.Position - v139.prevPos) / math.max(delta2, 0.000001)
+        v139.vel = v139.vel and v139.vel:Lerp(v140, 0.22) or v140
+        local prevLook = v139.prevLook or humanoidRootPart63.CFrame.LookVector
+        local lookVector7 = humanoidRootPart63.CFrame.LookVector
+        local clamped2 = math.clamp(prevLook:Dot(lookVector7), -1, 1)
+        local v141 = math.acos(clamped2)
+        local y5 = prevLook:Cross(lookVector7).Y
+        local highest = math.max(delta2, 0.000001)
+
+        v139.angVel = v139.angVel * 0.78 + v141 / highest * (y5 >= 0 and 1 or -1) * 0.22
+        v139.prevPos = humanoidRootPart63.Position
+        v139.prevLook = lookVector7
+
+        v103[value143] = v139
+      end
+    end
+  end
+end)
+
+local function fireServer3()
+  testRemote:FireServer("UseActorAbility", { buffer.fromstring('"Clone"') })
+end
+
+local function fireServer4()
+  testRemote:FireServer("UseActorAbility", { buffer.fromstring('"Block"') })
+end
+
+local function fireServer5()
+  testRemote:FireServer("UseActorAbility", { buffer.fromstring('"Charge"') })
+end
+
+local function fireServer6()
+  testRemote:FireServer("UseActorAbility", { buffer.fromstring('"Punch"') })
+end
+
+local flag3 = false
+local f13
+
+local function f14(p14)
+  f13()
+  flag3 = true
+  task.spawn(function()
+    tick()
+    local v142 = tonumber(p14) or 1.2
+
+    local function getHumanoid2()
+      local character43 = localPlayer2.Character
+
+      if not character43 then
+        return nil, nil, nil
+      end
+
+      return character43:FindFirstChildOfClass("Humanoid"),
+        character43:FindFirstChild("HumanoidRootPart"),
+        (character43:FindFirstChildOfClass("Animator"))
+    end
+
+    local v143, v144, v145 = getHumanoid2()
+
+    if v143 then
+      pcall(function() v143.AutoRotate = false end)
+    end
+
+    local flag4 = false
+    local v146 = tick()
+
+    while flag3 do
+      local v147, v148
+      v143, v147, v148 = getHumanoid2()
+      v144 = v147
+      v145 = v148
+
+      if not v144 then
+        break
+      end
+
+      local instance10 = findFirstChild3()
+      local humanoidRootPart64 = instance10 and instance10:FindFirstChild("HumanoidRootPart")
+        or nil
+
+      if humanoidRootPart64 then
+        local v149 = type(4) == "number" and 4 or 0
+        local v150 = humanoidRootPart64.Position + humanoidRootPart64.CFrame.LookVector * v149
+
+        pcall(function() v144.CFrame = CFrame.lookAt(v144.Position, v150) end)
+      end
+
+      local flag5 = false
+
+      if v145 then
+        local ok5, result4 = pcall(function() return v145:GetPlayingAnimationTracks() end)
+
+        if ok5 and result4 then
+          for _, value144 in ipairs(result4) do
+            local d2
+            pcall(function()
+              d2 = tostring(value144.Animation and value144.Animation.AnimationId or "")
+                :match("%d+")
+            end)
+
+            if d2 and table.find(v111, d2) then
+              flag4 = true
+              flag5 = true
+              break
+            end
+          end
+        end
+      end
+
+      if flag4 and not flag5 then
+        break
+      end
+
+      if not flag4 and tick() - v146 > v142 then
+        break
+      end
+
+      task.wait()
+    end
+
+    if v143 then
+      pcall(function() v143.AutoRotate = true end)
+    end
+
+    flag3 = false
+  end)
+end
+
+function f13()
+  flag3 = false
+end
+
+local function f15(p15, p16)
+  local v151 = p15.X - p16.X
+  local v152 = p15.Y - p16.Y
+  local v153 = p15.Z - p16.Z
+
+  return v151 * v151 + v152 * v152 + v153 * v153
+end
+
+local function f16(p17)
+end
+
+local function f17(p18, p19, p20)
+end
+
+local function f18(p21, p22)
+  return f17(p21, p22, "Block")
+end
+
+local function f19(p23, p24)
+  return f17(p23, p24, "Charge")
+end
+
+local function f20(p25, p26)
+  return f17(p25, p26, "Clone")
+end
+
+local function connect9(descendant)
+  if not descendant or not descendant:IsA("Sound") then
+    return
+  end
+
+  if live9[descendant] then
+    return
+  end
+
+  local v154 = f12(descendant)
+  live9[descendant] = { id = v154, hrp = nil, char = nil }
+
+  local function f21(p27, p28)
+  end
+
+  local connect10 = descendant.Played:Connect(function() f21(descendant, v154) end)
+  local connect11 = descendant:GetPropertyChangedSignal("IsPlaying"):Connect(function()
+    if descendant.IsPlaying then
+      f21(descendant, v154)
+    end
+  end)
+
+  local connect12
+  connect12 = descendant.Destroying:Connect(function()
+    if connect10 and connect10.Connected then
+      connect10:Disconnect()
+    end
+
+    if connect11 and connect11.Connected then
+      connect11:Disconnect()
+    end
+
+    if connect12 and connect12.Connected then
+      connect12:Disconnect()
+    end
+
+    live9[descendant] = nil
+    live10[descendant] = nil
+  end)
+
+  live9[descendant].playedConn = connect10
+  live9[descendant].propConn = connect11
+  live9[descendant].destroyConn = connect12
+
+  if descendant.IsPlaying then
+    f21(descendant, v154)
+  end
+end
+
+for _, value145 in ipairs(killers3:GetDescendants()) do
+  if value145:IsA("Sound") then
+    connect9(value145)
+  end
+end
+
+killers3.DescendantAdded:Connect(function(descendant2)
+  if descendant2:IsA("Sound") then
+    connect9(descendant2)
+  end
+end)
+local findFirstChild6
+
+local function makeBodyVelocity(instance11)
+  if flag then
+    return
+  end
+
+  if not instance11 or not instance11.Parent then
+    return
+  end
+
+  local character44 = localPlayer2 and localPlayer2.Character
+
+  if not character44 then
+    return
+  end
+
+  local humanoidRootPart65 = character44:FindFirstChild("HumanoidRootPart")
+  local v155 = character44:FindFirstChildOfClass("Humanoid")
+
+  if not humanoidRootPart65 or not v155 then
+    return
+  end
+
+  local v156 = findFirstChild6(instance11)
+
+  if not v156 then
+    warn("beginDragIntoKiller: killer has no HRP/PrimaryPart")
+    return
+  end
+
+  flag = true
+  local walkSpeed = v155.WalkSpeed
+  local jumpPower = v155.JumpPower
+  local platformStand = v155.PlatformStand
+
+  v155.WalkSpeed = 0
+  v155.JumpPower = 0
+  v155.PlatformStand = false
+
+  local bodyVelocity65 = Instance.new("BodyVelocity")
+  bodyVelocity65.MaxForce = Vector3.new(100000, 0, 100000)
+  bodyVelocity65.Velocity = Vector3.new(0, 0, 0)
+  bodyVelocity65.Parent = humanoidRootPart65
+
+  local connect13
+  connect13 = runService.Heartbeat:Connect(function(delta3)
+    if not flag then
+      connect13:Disconnect()
+
+      if bodyVelocity65 and bodyVelocity65.Parent then
+        pcall(function() bodyVelocity65:Destroy() end)
+      end
+
+      v155.WalkSpeed = walkSpeed
+      v155.JumpPower = jumpPower
+      v155.PlatformStand = platformStand
+
+      return
+    end
+
+    if not (character44 and character44.Parent) or not (instance11 and instance11.Parent) then
+      flag = false
+      return
+    end
+
+    v156 = findFirstChild6(instance11)
+
+    if not v156 then
+      flag = false
+      return
+    end
+
+    local v157 = v156.Position - humanoidRootPart65.Position
+    local magnitude5 = v157.Magnitude
+    local vector6 = Vector3.new(v157.X, 0, v157.Z)
+
+    if vector6.Magnitude > 0.01 then
+      local unit = vector6.Unit
+      bodyVelocity65.Velocity = Vector3.new(
+        unit.X * 5.6, bodyVelocity65.Velocity.Y, unit.Z * 5.6
+      )
+    else
+      bodyVelocity65.Velocity = Vector3.new(0, bodyVelocity65.Velocity.Y, 0)
+    end
+
+    if magnitude5 <= 2 then
+      flag = false
+    end
+  end)
+
+  task.delay(0.4, function()
+    if flag then
+      flag = false
+    end
+  end)
+end
+
+function findFirstChild6(object2)
+  if not object2 then
+    return nil
+  elseif object2:FindFirstChild("HumanoidRootPart") then
+    return object2:FindFirstChild("HumanoidRootPart")
+  end
+
+  if object2.PrimaryPart then
+    return object2.PrimaryPart
+  end
+
+  return object2:FindFirstChildWhichIsA("BasePart", true)
+end
+
+runService.RenderStepped:Connect(function() end)
+task.spawn(function()
+  if not block or not cooldownTime or not charges then
+    findFirstChild()
+  end
+
+  if block then
+    block:FindFirstChild("CooldownTime")
+  end
+end)
+
+local function makeAnimator(message2)
+  if not localPlayer2 or not localPlayer2.Character then
+    return
+  end
+
+  local character45 = localPlayer2.Character
+  local v158 = character45:FindFirstChildOfClass("Humanoid")
+  local humanoidRootPart66 = character45:FindFirstChild("HumanoidRootPart")
+
+  if not v158 or not humanoidRootPart66 then
+    return
+  end
+
+  local animator6 = v158:FindFirstChildOfClass("Animator") or Instance.new("Animator", v158)
+
+  local animation34 = Instance.new("Animation")
+  animation34.AnimationId = "rbxassetid://" .. tostring(message2)
+
+  local ok6, result5 = pcall(function() return animator6:LoadAnimation(animation34) end)
+
+  if not ok6 or not result5 then
+    warn("Failed to load charge animation:", message2)
+    return
+  end
+
+  result5:Play()
+  local flag6 = false
+  local connect14
+  local v159
+
+  local function f22()
+    if flag6 then
+      return
+    end
+
+    local function f23()
+      result5:Stop()
+    end
+
+    flag6 = true
+
+    if connect14 and connect14.Connected then
+      pcall(function() connect14:Disconnect() end)
+    end
+
+    if v159 and v159.Connected then
+      pcall(function() v159:Disconnect() end)
+    end
+  end
+
+  connect14 = humanoidRootPart66.Touched:Connect(function(part)
+    if flag6 then
+      return
+    elseif not part then
+      return
+    end
+
+    if part:IsDescendantOf(character45) then
+      return
+    end
+
+    f22()
+  end)
+  v159 = nil
+  task.spawn(function()
+    local v160 = tick()
+
+    while not flag6 and tick() - v160 < 4 do
+      task.wait(0.05)
+    end
+
+    if not flag6 then
+      f22()
+    end
+  end)
+  pcall(function()
+    if result5.Stopped then
+      result5.Stopped:Connect(f22)
+    end
+  end)
+end
+
+task.spawn(function()
+  while true do
+    runService.Heartbeat:Wait()
+    local character46 = localPlayer2.Character
+
+    if character46 then
+      local v161 = character46:FindFirstChildOfClass("Humanoid")
+      local animator7 = v161 and v161:FindFirstChildOfClass("Animator")
+
+      if animator7 then
+        for _, value146 in ipairs(animator7:GetPlayingAnimationTracks()) do
+          tostring(value146.Animation.AnimationId):match("%d+")
+        end
+      end
+    end
+  end
+end)
+runService.RenderStepped:Connect(function()
+  local mainUI2 = playerGui:FindFirstChild("MainUI")
+  local punch2 = mainUI2 and mainUI2:FindFirstChild("AbilityContainer")
+    and mainUI2.AbilityContainer:FindFirstChild("Punch")
+  local charges2 = punch2 and punch2:FindFirstChild("Charges")
+  local block2 = mainUI2 and mainUI2:FindFirstChild("AbilityContainer")
+    and mainUI2.AbilityContainer:FindFirstChild("Block")
+  local cooldownTime2 = block2 and block2:FindFirstChild("CooldownTime")
+  local character47 = localPlayer2.Character
+
+  if not character47 then
+    return
+  end
+
+  local humanoidRootPart67 = character47:FindFirstChild("HumanoidRootPart")
+  v129 = character47:FindFirstChildOfClass("Humanoid")
+
+  for _, value147 in ipairs(players:GetPlayers()) do
+    if value147 ~= localPlayer2 and value147.Character then
+      local humanoidRootPart68 = value147.Character:FindFirstChild("HumanoidRootPart")
+      local v162 = value147.Character:FindFirstChildOfClass("Humanoid")
+      local getPlayingAnimationTracks = v162 and v162:FindFirstChildOfClass("Animator")
+        and v162:FindFirstChildOfClass("Animator"):GetPlayingAnimationTracks()
+
+      if humanoidRootPart68 and humanoidRootPart67
+        and (humanoidRootPart68.Position - humanoidRootPart67.Position).Magnitude <= 18 then
+        for _, value148 in ipairs(getPlayingAnimationTracks or {}) do
+          local d3 = tostring(value148.Animation.AnimationId):match("%d+")
+
+          if table.find(v101, d3) then
+            if autoBlock
+              and (humanoidRootPart68.Position - humanoidRootPart67.Position).Magnitude <= 18 then
+              if f3(humanoidRootPart67, humanoidRootPart68) then
+                if cooldownTime2 and cooldownTime2.Text == "" then
+                  fireServer4()
+                end
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+
+  local character48 = localPlayer2.Character
+  local humanoidRootPart69 = character48 and character48:FindFirstChild("HumanoidRootPart")
+
+  if autoPunch then
+    if charges2 and charges2.Text == "1" then
+      for _, value149 in ipairs(list4) do
+        local findFirstChild7 = workspace:FindFirstChild("Players")
+          and workspace.Players:FindFirstChild("Killers")
+          and workspace.Players.Killers:FindFirstChild(value149)
+
+        if findFirstChild7 and findFirstChild7:FindFirstChild("HumanoidRootPart") then
+          local humanoidRootPart70 = findFirstChild7.HumanoidRootPart
+
+          if humanoidRootPart70 and humanoidRootPart69
+            and (humanoidRootPart70.Position - humanoidRootPart69.Position).Magnitude <= 10 then
+            fireServer6()
+            break
+          end
+        end
+      end
+    end
+  end
+
+  local character49 = localPlayer2.Character
+
+  if character49 then
+    character49:FindFirstChildOfClass("Humanoid")
+  end
+
+  local animator8 = animator5
+  local seen = {}
+
+  if not animator8 then
+    f2()
+    animator8 = animator5
+  end
+
+  if animator8 then
+    local ok7, result6 = pcall(function() return animator8:GetPlayingAnimationTracks() end)
+
+    if ok7 and result6 then
+      for _, value150 in ipairs(result6) do
+        local d4
+        pcall(function()
+          d4 = tostring(value150.Animation and value150.Animation.AnimationId or "")
+            :match("%d+")
+        end)
+
+        if d4 and table.find(v109, d4) then
+          seen[d4] = true
+        end
+      end
+    end
+  end
+
+  local character50 = localPlayer2.Character
+
+  if character50 then
+    character50:FindFirstChildOfClass("Humanoid")
+  end
+
+  local animator9 = animator5
+  local seen2 = {}
+
+  if not animator9 then
+    f2()
+    animator9 = animator5
+  end
+
+  if animator9 then
+    local ok8, result7 = pcall(function() return animator9:GetPlayingAnimationTracks() end)
+
+    if ok8 and result7 then
+      for _, value151 in ipairs(result7) do
+        local d5
+        pcall(function()
+          d5 = tostring(value151.Animation and value151.Animation.AnimationId or "")
+            :match("%d+")
+        end)
+
+        if d5 and table.find(v108, d5) then
+          seen2[d5] = true
+        end
+      end
+    end
+  end
+end)
+
+combatTab:Paragraph({
+  Title = "Guest1337",
+  Desc = "Combat if auto block to been did beat the killer other or mine unknown.",
+})
+combatTab:Slider({
+  Title = "Delay Guest1337",
+  Value = { Min = 0, Max = 15, Defualt = 10 },
+  Callback = function(value152) delayGuest1337 = value152 end,
+})
+combatTab:Toggle({
+  Title = "Auto Block",
+  Desc = "auto block to guest 1337.",
+  Callback = function(value153) autoBlock = value153 end,
+})
+combatTab:Toggle({
+  Title = "Auto Punch",
+  Desc = "auto punch to guest 1337.",
+  Callback = function(value154) autoPunch = value154 end,
+})
+combatTab:Button({
+  Title = "TP Pizza",
+  Callback = function()
+    if not state then
+      for _, value155 in pairs(map) do
+        value155:Disconnect()
+      end
+
+      table.clear(map)
+      return
+    end
+
+    local function findFirstChild8(instance12)
+      if instance12:IsA("BasePart") and instance12.Name == "Pizza" then
+        local localPlayer3 = players.LocalPlayer
+
+        if localPlayer3 and localPlayer3.Character then
+          local humanoidRootPart71 = localPlayer3.Character:FindFirstChild("HumanoidRootPart")
+
+          if humanoidRootPart71 then
+            instance12.CFrame = humanoidRootPart71.CFrame
+          end
+        end
+      end
+    end
+  end,
+})
+combatTab:Divider()
+combatTab:Paragraph(
+  { Title = "ShedletSky", Desc = "If you enabled or Eouipped the shedletsky." }
+)
+combatTab:Slider({
+  Title = "Delay Shedletsky",
+  Value = { Min = 0, Max = 15, Default = 5 },
+  Callback = function(value156) dfd = value156 end,
+})
+combatTab:Toggle({
+  Title = "Auto Eat Chicken",
+  Desc = "eat that shedletsky bro.",
+  Callback = function(value157) eatchicken = value157 end,
+})
+combatTab:Toggle({
+  Title = "Auto Take Medkit to HP Health",
+  Desc = "take the medkit.",
+  Callback = function(value158) medkithp = value158 end,
+})
+combatTab:Toggle({
+  Title = "Bring teleport to escape eat Chicken",
+  Desc = "eat that shedletsky nah.",
+  Callback = function(value159) eatchickenice = value159 end,
+})
+combatTab:Divider()
+combatTab:Paragraph({ Title = "Chance", Desc = "OH NOOO I FALIED THE FLIP COIN AGAIN." })
+combatTab:Slider({
+  Title = "Delay Chance",
+  Value = { Min = 0, Max = 7, Default = 5 },
+  Callback = function(value160) dfd = value160 end,
+})
+combatTab:Toggle({
+  Title = "Auto Filp Coin",
+  Desc = "please i need this, my mom is kinda the homeless.",
+  Callback = function(value161) eatchicken = value161 end,
+})
+combatTab:Toggle({
+  Title = "Auto Medkit to Chance",
+  Desc = "just released the medkit.",
+  Callback = function(value162) medkithp = value162 end,
+})
+combatTab:Divider()
+combatTab:Paragraph({ Title = "Two Time", Desc = "for what to been two time, you mean." })
+combatTab:Slider({
+  Title = "Delay Two Time",
+  Value = { Min = 0, Max = 7, Default = 5 },
+  Callback = function(value163) dfd = value163 end,
+})
+combatTab:Toggle({
+  Title = "Auto Hide",
+  Desc = "killer didn't look likes it.",
+  Callback = function(value164) eatchicken = value164 end,
+})
