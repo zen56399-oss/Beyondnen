@@ -1,0 +1,1679 @@
+-- Zentynal | Ability Craft
+-- Target: Roblox - [CLANS] Ability Craft (PlaceId: 100528969248837) | Executor: Potassium (Luau)
+-- Features:
+--   * Zentynal UI (RightShift toggle, clean unload)
+--   * Multi-Target KillAura (Server-Synced M1 Startup/Reach/Smart-Combo + Auto-Ability + Auto-Parry)
+--   * Full AFK Autofarm (Auto-Enter Arena, Behind/Above/Orbit Positioning, Void Rescue, Low-HP Retreat, Anti-AFK)
+--   * Full Auto-Upgrades (Auto-Claim Fundamentals, Auto-Craft All 364 Recipes, Auto-Equip Best Loadout, Auto-Titles)
+--   * Movement Overrides, Teleports, Zero-Lag Pooled ESP & Chams, VFX Reducer, Persistent Config
+
+if not game:IsLoaded() then
+    game.Loaded:Wait()
+end
+
+local cloneref = cloneref or function(obj) return obj end
+local gethui = gethui or function() return cloneref(game:GetService("CoreGui")) end
+local setidentity = setthreadidentity or (syn and syn.set_thread_identity)
+local getidentity = getthreadidentity or (syn and syn.get_thread_identity)
+local queueTeleport = queue_on_teleport or (syn and syn.queue_on_teleport) or (fluxus and fluxus.queue_on_teleport)
+local EXEC_ID = (getidentity and getidentity()) or 8
+
+local function elevate()
+    if setidentity then
+        pcall(setidentity, EXEC_ID)
+    end
+end
+elevate()
+
+local Players = cloneref(game:GetService("Players"))
+local RunService = cloneref(game:GetService("RunService"))
+local UserInputService = cloneref(game:GetService("UserInputService"))
+local ReplicatedStorage = cloneref(game:GetService("ReplicatedStorage"))
+local Workspace = cloneref(game:GetService("Workspace"))
+local Lighting = cloneref(game:GetService("Lighting"))
+local TweenService = cloneref(game:GetService("TweenService"))
+local HttpService = cloneref(game:GetService("HttpService"))
+local VirtualUser = cloneref(game:GetService("VirtualUser"))
+local GuiService = cloneref(game:GetService("GuiService"))
+
+local LocalPlayer = Players.LocalPlayer
+if not LocalPlayer then
+    Players:GetPropertyChangedSignal("LocalPlayer"):Wait()
+    LocalPlayer = Players.LocalPlayer
+end
+
+local INSTANCE_KEY = "__AC_POTASSIUM_HUB"
+local envGlobal = (getgenv and getgenv()) or _G
+if type(envGlobal[INSTANCE_KEY]) == "table" and type(envGlobal[INSTANCE_KEY].Unload) == "function" then
+    pcall(envGlobal[INSTANCE_KEY].Unload)
+end
+
+local CONFIG_FILE = "AbilityCraft_Config.json"
+local SCRIPT_FILE = "AbilityCraft_Zentynal.lua"
+
+local function randName(prefix)
+    local chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+    local buf = { prefix }
+    for i = 2, 11 do
+        local idx = math.random(1, #chars)
+        buf[i] = string.sub(chars, idx, idx)
+    end
+    return table.concat(buf)
+end
+
+local GUI_NAME = randName("__ACK_")
+local Connections = {}
+local function bindSig(sig, fn)
+    local c = sig:Connect(fn)
+    Connections[#Connections + 1] = c
+    return c
+end
+
+-- =========================================================
+-- Game Modules & Remotes
+-- =========================================================
+local function safeRequire(inst)
+    if not inst then return nil end
+    local ok, mod = pcall(require, inst)
+    return ok and type(mod) == "table" and mod or nil
+end
+
+local ModulesFolder = ReplicatedStorage:WaitForChild("Modules", 10)
+local SharedFolder = ModulesFolder and ModulesFolder:FindFirstChild("Shared")
+local PackagesFolder = ModulesFolder and ModulesFolder:FindFirstChild("Packages")
+local ClientFolder = ModulesFolder and ModulesFolder:FindFirstChild("Client")
+
+local BridgeKet = safeRequire(PackagesFolder and PackagesFolder:FindFirstChild("BridgeKet"))
+local CraftingData = safeRequire(SharedFolder and SharedFolder:FindFirstChild("CraftingData"))
+local AbilityConfig = safeRequire(SharedFolder and SharedFolder:FindFirstChild("AbilityConfig"))
+local CombatConfig = safeRequire(SharedFolder and SharedFolder:FindFirstChild("CombatConfig"))
+local CombatShared = safeRequire(SharedFolder and SharedFolder:FindFirstChild("CombatShared"))
+local HotbarAPI = safeRequire(ReplicatedStorage:FindFirstChild("HotbarAPI"))
+local DataController = safeRequire(ClientFolder and ClientFolder:FindFirstChild("Core") and ClientFolder.Core:FindFirstChild("DataController"))
+
+local Remotes = {
+    Combat = BridgeKet and BridgeKet.get("Combat") or nil,
+    Ability = BridgeKet and BridgeKet.get("Ability") or nil,
+    FundamentalShop = BridgeKet and BridgeKet.get("FundamentalShop") or nil,
+    Crafting = BridgeKet and BridgeKet.get("Crafting") or nil,
+    ArenaTeleport = BridgeKet and BridgeKet.get("ArenaTeleport") or nil,
+    Titles = BridgeKet and BridgeKet.get("Titles") or nil,
+}
+
+-- =========================================================
+-- Lighting & Attribute Backups for Clean Unload
+-- =========================================================
+local OrigLighting = {
+    Ambient = Lighting.Ambient,
+    OutdoorAmbient = Lighting.OutdoorAmbient,
+    Brightness = Lighting.Brightness,
+    ClockTime = Lighting.ClockTime,
+    FogEnd = Lighting.FogEnd,
+    FogStart = Lighting.FogStart,
+}
+local OrigNoShake = LocalPlayer:GetAttribute("NoScreenShake")
+
+-- =========================================================
+-- State & Config
+-- =========================================================
+local State = {
+    Unloaded = false,
+    MenuOpen = true,
+    MenuKey = Enum.KeyCode.RightShift,
+    ShowMiniHUD = true,
+
+    AFKMaster = {
+        Enabled = false,
+    },
+
+    Combat = {
+        KillAura = false,
+        TargetMode = "Multi-Target", -- "Multi-Target", "Nearest", "Lowest HP"
+        Reach = 13.5,
+        SwingCooldown = 0.46,
+        SmartCombo = true,
+        TargetPlayers = true,
+        TargetNPCs = true,
+        TargetDummies = false,
+        TargetAdminEnemies = true,
+        IgnoreImmune = true,
+        IgnoreBlocking = false,
+        AutoAbilities = true,
+        AutoRecast = true,
+        AutoBlock = false,
+        AutoFace = false,
+    },
+
+    Autofarm = {
+        Enabled = false,
+        AutoEnterArena = true,
+        PositionMode = "Behind Target", -- "Behind Target", "Above Target", "Orbit Strafe", "Under Target"
+        Priority = "Smart (NPCs > Low HP)", -- "Smart (NPCs > Low HP)", "Nearest", "Lowest HP", "Players First"
+        OrbitDist = 6.2,
+        HoverHeight = 6.5,
+        VoidRescue = true,
+        LowHPRetreat = false,
+        LowHPPercent = 25,
+        HealTargetPercent = 85,
+        AntiAFK = true,
+    },
+
+    Upgrades = {
+        AutoClaimFundamentals = true,
+        AutoCraftAbilities = true,
+        AutoEquipBest = true,
+        AutoEquipTitle = false,
+        CraftDelay = 1.30,
+    },
+
+    Movement = {
+        SpeedOverride = false,
+        WalkSpeed = 28,
+        JumpOverride = false,
+        JumpHeight = 14,
+        InfiniteJump = false,
+        AntiRagdoll = false,
+        Noclip = false,
+    },
+
+    Visuals = {
+        ESPEnabled = false,
+        ESPBoxes = true,
+        ESPNames = true,
+        ESPHealth = true,
+        ESPTracers = false,
+        ESPChams = true,
+        ESPShowNPCs = true,
+        ESPMaxDist = 450,
+        Fullbright = false,
+        NoFog = false,
+        DisableScreenShake = true,
+        ReduceVFX = false,
+    },
+
+    Misc = {
+        AutoQueueTeleport = false,
+    },
+}
+
+local Runtime = {
+    SessionStart = os.clock(),
+    StartHits = 0,
+    StartKills = 0,
+    CurrentHits = 0,
+    CurrentKills = 0,
+    CurrentCoins = 0,
+    HitsPerMin = 0,
+    StatusText = "Idle",
+    CurrentTargetName = "None",
+    CurrentTargetHP = 0,
+    CurrentTargetDist = 0,
+    Retreating = false,
+    NextFundamentalText = "All Claimed",
+    OwnedFundCount = 0,
+    TotalFundCount = (CraftingData and CraftingData.Fundamentals and #CraftingData.Fundamentals) or 13,
+    CraftedCount = 0,
+    TotalRecipeCount = (CraftingData and CraftingData.Recipes and #CraftingData.Recipes) or 364,
+    SwingId = 9000,
+    PunchIndex = 0,
+    LastSwingAt = 0,
+    LastBlockAt = 0,
+    LastAbilityAt = 0,
+    LastCraftAt = 0,
+    LastClaimAt = 0,
+    LastEquipSig = "",
+    ActiveRecasts = {},
+    AbilityCooldowns = {},
+}
+
+local RefreshCallbacks = {}
+
+local function serializeConfig()
+    local data = {
+        MenuKey = State.MenuKey.Name,
+        ShowMiniHUD = State.ShowMiniHUD,
+        AFKMaster = State.AFKMaster,
+        Combat = State.Combat,
+        Autofarm = State.Autofarm,
+        Upgrades = State.Upgrades,
+        Movement = State.Movement,
+        Visuals = State.Visuals,
+        Misc = State.Misc,
+    }
+    return HttpService:JSONEncode(data)
+end
+
+local function mergeTable(dst, src)
+    if type(dst) ~= "table" or type(src) ~= "table" then return end
+    for k, v in pairs(src) do
+        if type(dst[k]) == type(v) then
+            if type(v) == "table" then
+                mergeTable(dst[k], v)
+            else
+                dst[k] = v
+            end
+        end
+    end
+end
+
+local function saveConfig()
+    if not writefile then return false end
+    local ok = pcall(writefile, CONFIG_FILE, serializeConfig())
+    return ok
+end
+
+local function loadConfig()
+    if not (isfile and readfile and isfile(CONFIG_FILE)) then return false end
+    local ok, raw = pcall(readfile, CONFIG_FILE)
+    if not ok or type(raw) ~= "string" then return false end
+    local okJ, parsed = pcall(function() return HttpService:JSONDecode(raw) end)
+    if not okJ or type(parsed) ~= "table" then return false end
+    if type(parsed.MenuKey) == "string" and Enum.KeyCode[parsed.MenuKey] then
+        State.MenuKey = Enum.KeyCode[parsed.MenuKey]
+    end
+    if type(parsed.ShowMiniHUD) == "boolean" then State.ShowMiniHUD = parsed.ShowMiniHUD end
+    mergeTable(State.AFKMaster, parsed.AFKMaster)
+    mergeTable(State.Combat, parsed.Combat)
+    mergeTable(State.Autofarm, parsed.Autofarm)
+    mergeTable(State.Upgrades, parsed.Upgrades)
+    mergeTable(State.Movement, parsed.Movement)
+    mergeTable(State.Visuals, parsed.Visuals)
+    mergeTable(State.Misc, parsed.Misc)
+    return true
+end
+
+loadConfig()
+
+-- =========================================================
+-- Core Helpers (Stats, Characters, Arena, Scoring)
+-- =========================================================
+local function getStats()
+    local ls = LocalPlayer:FindFirstChild("leaderstats")
+    local hits = ls and tonumber(ls:GetAttribute("hits")) or 0
+    local coins = ls and tonumber(ls:GetAttribute("money")) or 0
+    local killsObj = ls and ls:FindFirstChild("Kills")
+    local kills = killsObj and tonumber(killsObj.Value) or 0
+    return hits, kills, coins
+end
+
+do
+    local h, k, c = getStats()
+    Runtime.StartHits = h
+    Runtime.StartKills = k
+    Runtime.CurrentHits = h
+    Runtime.CurrentKills = k
+    Runtime.CurrentCoins = c
+end
+
+local function getCharParts(model)
+    if not model then return nil, nil, nil end
+    local hum = model:FindFirstChildOfClass("Humanoid")
+    local hrp = model:FindFirstChild("HumanoidRootPart") or model:FindFirstChild("Torso") or model:FindFirstChild("UpperTorso") or model.PrimaryPart
+    return model, hum, hrp
+end
+
+local function isLocalAlive()
+    local char = LocalPlayer.Character
+    if not char then return false, nil, nil, nil end
+    local _, hum, hrp = getCharParts(char)
+    if not (hum and hrp and hum.Health > 0) then return false, char, hum, hrp end
+    return true, char, hum, hrp
+end
+
+local function isIncapacitated(char)
+    if not char then return true end
+    if CombatShared and CombatShared.Incapacitated then
+        local ok, res = pcall(CombatShared.Incapacitated, char)
+        if ok then return res end
+    end
+    for _, attr in ipairs({ "Ragdolled", "Frozen", "Rewinding", "Iced", "Encased", "Stunned", "DuelCountdown" }) do
+        if char:GetAttribute(attr) == true then return true end
+    end
+    return false
+end
+
+local function isBlockingFront(targetModel, attackerPos)
+    if not targetModel or targetModel:GetAttribute("Blocking") ~= true then return false end
+    local trp = targetModel:FindFirstChild("HumanoidRootPart")
+    if not trp then return false end
+    local toAtt = Vector3.new(attackerPos.X - trp.Position.X, 0, attackerPos.Z - trp.Position.Z)
+    if toAtt.Magnitude <= 0.01 then return true end
+    local look = Vector3.new(trp.CFrame.LookVector.X, 0, trp.CFrame.LookVector.Z)
+    if look.Magnitude <= 0.01 then return false end
+    local halfAngle = (CombatConfig and CombatConfig.Block and CombatConfig.Block.HalfAngle) or 85
+    return look.Unit:Dot(toAtt.Unit) >= math.cos(math.rad(halfAngle))
+end
+
+local function getArenaSpawnPos()
+    local map = Workspace:FindFirstChild("Game") and Workspace.Game:FindFirstChild("Map")
+    local arena = map and map:FindFirstChild("Arena")
+    local spawns = arena and arena:FindFirstChild("Spawns")
+    if spawns then
+        local kids = spawns:GetChildren()
+        if #kids > 0 then
+            local p = kids[math.random(1, #kids)]
+            if p:IsA("BasePart") then
+                return p.Position + Vector3.new(0, 4, 0)
+            end
+        end
+    end
+    return Vector3.new(100, 108, 610)
+end
+
+local function enterArena()
+    local alive, char, _, hrp = isLocalAlive()
+    if not alive then return false end
+    if LocalPlayer:GetAttribute("InArena") == true then return true end
+    local map = Workspace:FindFirstChild("Game") and Workspace.Game:FindFirstChild("Map")
+    local gate = map and map:FindFirstChild("LobbyBlockout") and map.LobbyBlockout:FindFirstChild("Gate")
+    local trig = gate and gate:FindFirstChild("ArenaTrigger")
+    if trig then
+        if firetouchinterest then
+            pcall(function()
+                firetouchinterest(hrp, trig, 0)
+                task.wait(0.05)
+                firetouchinterest(hrp, trig, 1)
+            end)
+        else
+            char:PivotTo(CFrame.new(trig.Position))
+        end
+        return true
+    end
+    return false
+end
+
+local function returnToLobby()
+    if LocalPlayer:GetAttribute("InArena") ~= true then return true end
+    if Remotes.ArenaTeleport then
+        local ok, res = pcall(function()
+            return Remotes.ArenaTeleport:InvokeServer("Return")
+        end)
+        if ok and type(res) == "table" and res.Ok then
+            return true
+        end
+    end
+    return false
+end
+
+local function teleportToPractice()
+    local alive, char, _, hrp = isLocalAlive()
+    if not alive then return false end
+    local map = Workspace:FindFirstChild("Game") and Workspace.Game:FindFirstChild("Map")
+    local pp = map and map:FindFirstChild("LobbyBlockout") and map.LobbyBlockout:FindFirstChild("PracticePad")
+    local trig = pp and pp:FindFirstChild("Trigger")
+    if trig then
+        if firetouchinterest then
+            pcall(function()
+                firetouchinterest(hrp, trig, 0)
+                task.wait(0.05)
+                firetouchinterest(hrp, trig, 1)
+            end)
+        else
+            char:PivotTo(CFrame.new(trig.Position + Vector3.new(0, 2, 0)))
+        end
+        return true
+    end
+    return false
+end
+
+-- =========================================================
+-- Target Collector (Players, NPCFighters, Dummies, AdminEvent)
+-- =========================================================
+local function collectTargets(myPos, forFarm)
+    local out = {}
+    local myChar = LocalPlayer.Character
+    local inArena = LocalPlayer:GetAttribute("InArena") == true
+    local pvpOnlyArena = (not CombatConfig) or (CombatConfig.PvPOnlyInArena ~= false)
+
+    local function consider(model, kind, playerObj)
+        if not model or model == myChar or not model:IsDescendantOf(Workspace) then return end
+        local _, hum, hrp = getCharParts(model)
+        if not (hum and hrp and hum.Health > 0) then return end
+        if model:GetAttribute("Hidden") == true then return end
+        if State.Combat.IgnoreImmune then
+            if model:GetAttribute("Ragdolled") == true then return end
+            if model:GetAttribute("Immune") == true and model:GetAttribute("Countering") ~= true then return end
+        end
+        if State.Combat.IgnoreBlocking and myPos and isBlockingFront(model, myPos) then return end
+        if kind == "Player" then
+            if pvpOnlyArena then
+                if not inArena or not (playerObj and playerObj:GetAttribute("InArena") == true) then
+                    return
+                end
+            end
+        end
+        local dist = myPos and (hrp.Position - myPos).Magnitude or 0
+        out[#out + 1] = {
+            Model = model,
+            Humanoid = hum,
+            Root = hrp,
+            Kind = kind,
+            Player = playerObj,
+            Dist = dist,
+            HP = hum.Health,
+            MaxHP = hum.MaxHealth,
+        }
+    end
+
+    if State.Combat.TargetPlayers then
+        for _, plr in ipairs(Players:GetPlayers()) do
+            if plr ~= LocalPlayer and plr.Character then
+                consider(plr.Character, "Player", plr)
+            end
+        end
+    end
+
+    local gameFolder = Workspace:FindFirstChild("Game")
+    if gameFolder then
+        if State.Combat.TargetNPCs then
+            local npcf = gameFolder:FindFirstChild("NPCFighters")
+            if npcf then
+                for _, m in ipairs(npcf:GetChildren()) do
+                    if m:IsA("Model") then consider(m, "NPC", nil) end
+                end
+            end
+        end
+        if State.Combat.TargetDummies and not forFarm then
+            for _, dn in ipairs({ "CombatDummies", "TrainingDummies" }) do
+                local df = gameFolder:FindFirstChild(dn)
+                if df then
+                    for _, m in ipairs(df:GetChildren()) do
+                        if m:IsA("Model") then consider(m, "Dummy", nil) end
+                    end
+                end
+            end
+        end
+        if State.Combat.TargetAdminEnemies then
+            local ae = gameFolder:FindFirstChild("AdminEvent")
+            local aee = ae and ae:FindFirstChild("Enemies")
+            if aee then
+                for _, m in ipairs(aee:GetChildren()) do
+                    if m:IsA("Model") then consider(m, "AdminNPC", nil) end
+                end
+            end
+        end
+    end
+
+    return out
+end
+
+local function pickBestFarmTarget(targets)
+    if #targets == 0 then return nil end
+    local prio = State.Autofarm.Priority
+    table.sort(targets, function(a, b)
+        if prio == "Smart (NPCs > Low HP)" then
+            local aNPC = (a.Kind == "NPC" or a.Kind == "AdminNPC")
+            local bNPC = (b.Kind == "NPC" or b.Kind == "AdminNPC")
+            if aNPC ~= bNPC then return aNPC end
+            local aScore = a.HP + a.Dist * 0.35
+            local bScore = b.HP + b.Dist * 0.35
+            return aScore < bScore
+        elseif prio == "Lowest HP" then
+            if math.abs(a.HP - b.HP) > 5 then return a.HP < b.HP end
+            return a.Dist < b.Dist
+        elseif prio == "Players First" then
+            local aPlr = (a.Kind == "Player")
+            local bPlr = (b.Kind == "Player")
+            if aPlr ~= bPlr then return aPlr end
+            return a.Dist < b.Dist
+        else
+            return a.Dist < b.Dist
+        end
+    end)
+    return targets[1]
+end
+
+-- =========================================================
+-- Ability Scoring & Auto-Upgrades Engine
+-- =========================================================
+local AVOID_AUTO_ABILITIES = {
+    SelfDestruct = true,
+    PlayDead = true,
+    IceBlock = true,
+    Burrow = true,
+    RockDome = true,
+    Jet = true,
+    Updraft = true,
+    MoonJump = true,
+    Shrink = true,
+    RandomTeleport = true,
+}
+
+local function scoreAbility(id)
+    local cfg = AbilityConfig and AbilityConfig.Abilities and AbilityConfig.Abilities[id]
+    if not cfg then return 1 end
+    if AVOID_AUTO_ABILITIES[id] then return -50 end
+    local dmg = tonumber(cfg.Damage) or tonumber(cfg.HitDamage) or tonumber(cfg.TickDamage) or tonumber(cfg.BeamDamage) or 8
+    local ticks = tonumber(cfg.Hits) or tonumber(cfg.Ticks) or tonumber(cfg.Punches) or 1
+    local cd = math.max(2, tonumber(cfg.Cooldown) or 12)
+    local aoeBonus = (cfg.Radius or cfg.Range or cfg.BlastRadius) and 1.25 or 1.0
+    local dps = ((dmg * ticks) / cd) * aoeBonus
+    if cfg.Startup and cfg.Startup > 0.9 then dps = dps * 0.75 end
+    return dps + (dmg * 0.25)
+end
+
+local function getOwnedFundamentalSet()
+    local set = {}
+    local list = DataController and DataController.Data and DataController.Data.owned_fundamentals
+    if type(list) == "table" then
+        for _, id in ipairs(list) do
+            set[id] = true
+        end
+    end
+    return set
+end
+
+local function getCraftedSet()
+    local set = {}
+    local list = DataController and DataController.Data and DataController.Data.crafted_abilities
+    if type(list) == "table" then
+        for _, id in ipairs(list) do
+            set[id] = true
+        end
+    end
+    return set
+end
+
+local function claimAvailableFundamentals()
+    if not (Remotes.FundamentalShop and CraftingData and CraftingData.Fundamentals) then return 0 end
+    local hits = getStats()
+    local owned = getOwnedFundamentalSet()
+    local claimedCount = 0
+    local nextNeed = nil
+
+    for _, f in ipairs(CraftingData.Fundamentals) do
+        if not owned[f.Id] then
+            local price = tonumber(f.Price) or 0
+            if not f.EarlyAccess and hits >= price then
+                local ok, res = pcall(function()
+                    return Remotes.FundamentalShop:InvokeServer("Claim", f.Id)
+                end)
+                if ok and type(res) == "table" and res.Ok then
+                    owned[f.Id] = true
+                    claimedCount = claimedCount + 1
+                end
+            elseif not f.EarlyAccess and not nextNeed then
+                nextNeed = string.format("%s (%d/%d)", f.Id, math.floor(hits), price)
+            end
+        end
+    end
+
+    local ownedCnt = 0
+    for _ in pairs(owned) do ownedCnt = ownedCnt + 1 end
+    Runtime.OwnedFundCount = ownedCnt
+    Runtime.NextFundamentalText = nextNeed or "All Claimed!"
+    return claimedCount
+end
+
+local function craftNextAvailable(maxCount)
+    if not (Remotes.Crafting and CraftingData and CraftingData.Recipes) then return 0 end
+    local ownedFund = getOwnedFundamentalSet()
+    local crafted = getCraftedSet()
+    local done = 0
+    local limit = maxCount or 1
+
+    for _, r in ipairs(CraftingData.Recipes) do
+        if not crafted[r.Id] and not r.Pass and type(r.Parts) == "table" then
+            local can = true
+            for _, p in ipairs(r.Parts) do
+                if not ownedFund[p] then
+                    can = false
+                    break
+                end
+            end
+            if can then
+                local ok, res = pcall(function()
+                    return Remotes.Crafting:InvokeServer("Craft", r.Id)
+                end)
+                if ok and type(res) == "table" and res.Ok then
+                    done = done + 1
+                    crafted[r.Id] = true
+                    if done >= limit then break end
+                    task.wait(State.Upgrades.CraftDelay)
+                elseif ok and type(res) == "table" and res.Reason == "slow_down" then
+                    break
+                end
+            end
+        end
+    end
+
+    local cnt = 0
+    for _ in pairs(crafted) do cnt = cnt + 1 end
+    Runtime.CraftedCount = cnt
+    return done
+end
+
+local function equipBestLoadout(force)
+    if not (CraftingData and CraftingData.RecipeById) then return false end
+    local crafted = getCraftedSet()
+    local candidates = {}
+
+    for id in pairs(crafted) do
+        local rec = CraftingData.RecipeById[id]
+        if rec then
+            candidates[#candidates + 1] = {
+                Id = id,
+                Name = rec.Name or id,
+                Parts = rec.Parts,
+                Icon = rec.Icon,
+                Score = scoreAbility(id),
+            }
+        end
+    end
+
+    -- Include any owned Kit abilities
+    local kitStr = LocalPlayer:GetAttribute("KitAbilities")
+    if type(kitStr) == "string" and kitStr ~= "" then
+        for _, id in ipairs(string.split(kitStr, ",")) do
+            if id ~= "" and not crafted[id] then
+                local rec = CraftingData.RecipeById[id]
+                candidates[#candidates + 1] = {
+                    Id = id,
+                    Name = (rec and rec.Name) or id,
+                    Parts = (rec and rec.Parts) or {},
+                    Icon = rec and rec.Icon,
+                    Score = scoreAbility(id) + 5,
+                }
+            end
+        end
+    end
+
+    if #candidates == 0 then return false end
+    table.sort(candidates, function(a, b) return a.Score > b.Score end)
+
+    local slotIds = {}
+    for i = 1, 3 do
+        if candidates[i] then
+            slotIds[i] = candidates[i].Id
+        else
+            slotIds[i] = ""
+        end
+    end
+    local sig = table.concat(slotIds, "|")
+    if not force and sig == Runtime.LastEquipSig then return false end
+    Runtime.LastEquipSig = sig
+
+    if HotbarAPI and HotbarAPI.SetSlot then
+        for i = 1, 3 do
+            local c = candidates[i]
+            if c then
+                pcall(HotbarAPI.SetSlot, i, {
+                    Id = c.Id,
+                    Name = c.Name,
+                    Parts = c.Parts or {},
+                    Icon = c.Icon,
+                })
+            end
+        end
+    end
+    if Remotes.Crafting then
+        pcall(function()
+            Remotes.Crafting:InvokeServer("SetLoadout", slotIds)
+        end)
+    end
+    return true
+end
+
+local function checkAutoTitles()
+    if not Remotes.Titles then return end
+    local ok, data = pcall(function() return Remotes.Titles:InvokeServer("Get") end)
+    if not (ok and type(data) == "table" and type(data.Owned) == "table") then return end
+    local bestId = nil
+    for id, has in pairs(data.Owned) do
+        if has == true then bestId = id end
+    end
+    if bestId and bestId ~= data.Worn then
+        pcall(function() Remotes.Titles:InvokeServer("Wear", bestId) end)
+    end
+end
+
+-- =========================================================
+-- KillAura & Ability Execution
+-- =========================================================
+if Remotes.Ability then
+    bindSig(Remotes.Ability.OnClientEvent, function(topic, payload)
+        if State.Unloaded then return end
+        if topic == "Recast" and type(payload) == "table" and type(payload.Id) == "string" then
+            Runtime.ActiveRecasts[payload.Id] = os.clock() + (tonumber(payload.Window) or 2)
+        elseif topic == "RecastEnd" and type(payload) == "table" and type(payload.Id) == "string" then
+            Runtime.ActiveRecasts[payload.Id] = nil
+        elseif topic == "Rejected" and type(payload) == "table" and type(payload.Id) == "string" then
+            Runtime.AbilityCooldowns[payload.Id] = os.clock() + (tonumber(payload.Remaining) or 1)
+        end
+    end)
+end
+
+-- Auto-Block listener on enemy swing
+if Remotes.Combat then
+    bindSig(Remotes.Combat.OnClientEvent, function(topic, payload)
+        if State.Unloaded or not State.Combat.AutoBlock then return end
+        if topic ~= "Swing" or type(payload) ~= "table" then return end
+        local attacker = payload.Character
+        if not attacker or attacker == LocalPlayer.Character then return end
+        local alive, myChar, _, myHrp = isLocalAlive()
+        if not alive or isIncapacitated(myChar) then return end
+        local aHrp = attacker:FindFirstChild("HumanoidRootPart")
+        if not aHrp or (aHrp.Position - myHrp.Position).Magnitude > 18 then return end
+        if os.clock() - Runtime.LastSwingAt < 0.28 then return end
+        if os.clock() - Runtime.LastBlockAt < 0.45 then return end
+
+        Runtime.LastBlockAt = os.clock()
+        Remotes.Combat:FireServer("Block", true)
+        task.delay(0.35, function()
+            if not State.Unloaded and Remotes.Combat then
+                Remotes.Combat:FireServer("Block", false)
+            end
+        end)
+    end)
+end
+
+local function castBestAbilityAt(targetRec, myChar, myHrp)
+    if not (Remotes.Ability and HotbarAPI and targetRec and targetRec.Root) then return end
+    local now = os.clock()
+    if now - Runtime.LastAbilityAt < 0.35 then return end
+
+    -- First check active Recasts
+    if State.Combat.AutoRecast then
+        for id, exp in pairs(Runtime.ActiveRecasts) do
+            if now < exp then
+                local pos = targetRec.Root.Position
+                local delta = pos - myHrp.Position
+                local flatDir = Vector3.new(delta.X, 0, delta.Z)
+                local dir = flatDir.Magnitude > 0.01 and flatDir.Unit or myHrp.CFrame.LookVector
+                Remotes.Ability:FireServer("Recast", {
+                    Id = id,
+                    Point = pos,
+                    Target = targetRec.Model,
+                    Dir = dir,
+                })
+                Runtime.ActiveRecasts[id] = nil
+                Runtime.LastAbilityAt = now
+                return
+            else
+                Runtime.ActiveRecasts[id] = nil
+            end
+        end
+    end
+
+    for slot = 1, 3 do
+        local slotData = HotbarAPI.GetSlot(slot)
+        if slotData and type(slotData.Id) == "string" then
+            local id = slotData.Id
+            if not AVOID_AUTO_ABILITIES[id] then
+                local rem = (Runtime.AbilityCooldowns[id] or 0) - now
+                if rem <= 0 and (not HotbarAPI.IsOnCooldown or not HotbarAPI.IsOnCooldown(slot)) then
+                    local cfg = AbilityConfig and AbilityConfig.Abilities and AbilityConfig.Abilities[id]
+                    local maxRange = (cfg and (cfg.Range or cfg.Distance or cfg.Radius)) or 35
+                    if targetRec.Dist <= math.max(maxRange, 28) then
+                        local pos = targetRec.Root.Position
+                        local delta = pos - myHrp.Position
+                        local flatDir = Vector3.new(delta.X, 0, delta.Z)
+                        local dir = flatDir.Magnitude > 0.01 and flatDir.Unit or myHrp.CFrame.LookVector
+                        local cd = (cfg and cfg.Cooldown) or 10
+                        Runtime.AbilityCooldowns[id] = now + cd
+                        Runtime.LastAbilityAt = now
+
+                        if HotbarAPI.StartCooldown then
+                            pcall(HotbarAPI.StartCooldown, slot, cd)
+                        end
+                        Remotes.Ability:FireServer("Use", {
+                            Id = id,
+                            Dir = dir,
+                            Point = pos,
+                            Target = targetRec.Model,
+                        })
+
+                        -- Stream Aim during startup so projectile/ray moves lock onto moving targets
+                        local startup = (cfg and cfg.Startup) or 0.3
+                        if startup >= 0.08 then
+                            task.spawn(function()
+                                local t0 = os.clock()
+                                while not State.Unloaded and os.clock() - t0 < startup and targetRec.Root and targetRec.Root.Parent do
+                                    local pNow = targetRec.Root.Position
+                                    local dNow = pNow - myHrp.Position
+                                    local fNow = Vector3.new(dNow.X, 0, dNow.Z)
+                                    Remotes.Ability:FireServer("Aim", {
+                                        Point = pNow,
+                                        Target = targetRec.Model,
+                                        Dir = fNow.Magnitude > 0.01 and fNow.Unit or dir,
+                                    })
+                                    task.wait(0.06)
+                                end
+                            end)
+                        end
+                        return
+                    end
+                end
+            end
+        end
+    end
+end
+
+local function performKillAuraTick()
+    if not (State.Combat.KillAura or State.Autofarm.Enabled or State.AFKMaster.Enabled) then return end
+    if not Remotes.Combat then return end
+    local alive, myChar, myHum, myHrp = isLocalAlive()
+    if not alive or isIncapacitated(myChar) then return end
+    if myChar:GetAttribute("Blocking") == true then return end
+
+    local now = os.clock()
+    if now - Runtime.LastSwingAt < State.Combat.SwingCooldown then return end
+
+    local allTargets = collectTargets(myHrp.Position, false)
+    local inReach = {}
+    local reach = State.Combat.Reach
+    for _, rec in ipairs(allTargets) do
+        if rec.Dist <= reach then
+            inReach[#inReach + 1] = rec
+        end
+    end
+
+    if #inReach == 0 then return end
+    table.sort(inReach, function(a, b) return a.Dist < b.Dist end)
+
+    local hitModels = {}
+    if State.Combat.TargetMode == "Multi-Target" then
+        for i = 1, math.min(#inReach, 8) do
+            hitModels[i] = inReach[i].Model
+        end
+    elseif State.Combat.TargetMode == "Lowest HP" then
+        table.sort(inReach, function(a, b) return a.HP < b.HP end)
+        hitModels[1] = inReach[1].Model
+    else
+        hitModels[1] = inReach[1].Model
+    end
+
+    if State.Combat.AutoFace and inReach[1].Root then
+        local tp = inReach[1].Root.Position
+        myHrp.CFrame = CFrame.lookAt(myHrp.Position, Vector3.new(tp.X, myHrp.Position.Y, tp.Z))
+    end
+
+    -- Smart Combo: cycle 1..3 to avoid finisher knockback/ragdoll unless target is finishable (HP <= 12)
+    local nextPunch
+    if State.Combat.SmartCombo and inReach[1].HP > 12 then
+        nextPunch = (Runtime.PunchIndex % 3) + 1
+    else
+        nextPunch = (Runtime.PunchIndex % 4) + 1
+    end
+    Runtime.PunchIndex = nextPunch
+    Runtime.SwingId = Runtime.SwingId + 1
+    local swingId = Runtime.SwingId
+    local isFinisher = (nextPunch == 4)
+    Runtime.LastSwingAt = now + (isFinisher and 0.38 or 0)
+
+    if CombatShared and CombatShared.PlayAnimation then
+        pcall(CombatShared.PlayAnimation, myHum, "M1_" .. tostring(nextPunch), 0.04, 1.35)
+    end
+    Remotes.Combat:FireServer("M1", {
+        Punch = nextPunch,
+        Swing = swingId,
+    })
+
+    local startup = (CombatConfig and CombatConfig.M1 and CombatConfig.M1.Startup) or 0.18
+    task.delay(startup, function()
+        if State.Unloaded then return end
+        local okAlive, cNow, _, hrpNow = isLocalAlive()
+        if not okAlive or isIncapacitated(cNow) then return end
+        local validNow = {}
+        for _, m in ipairs(hitModels) do
+            if m and m.Parent then
+                local _, h, r = getCharParts(m)
+                if h and r and h.Health > 0 and (r.Position - hrpNow.Position).Magnitude <= (reach + 2) then
+                    validNow[#validNow + 1] = m
+                end
+            end
+        end
+        if #validNow > 0 then
+            Remotes.Combat:FireServer("M1Hit", {
+                Targets = validNow,
+                Punch = nextPunch,
+                Swing = swingId,
+            })
+        end
+    end)
+
+    if State.Combat.AutoAbilities then
+        castBestAbilityAt(inReach[1], myChar, myHrp)
+    end
+end
+
+-- =========================================================
+-- AFK Autofarm & Positioning Loop
+-- =========================================================
+local OrbitAngle = 0
+local LastArenaEnterAttempt = 0
+local LastVoidRescue = 0
+
+local function getFarmGoalCFrame(targetRec)
+    local trp = targetRec.Root
+    local tPos = trp.Position
+    local mode = State.Autofarm.PositionMode
+    local dist = State.Autofarm.OrbitDist
+    local height = State.Autofarm.HoverHeight
+
+    if mode == "Above Target" then
+        local pos = tPos + Vector3.new(0, height, 0)
+        return CFrame.lookAt(pos, tPos)
+    elseif mode == "Orbit Strafe" then
+        OrbitAngle = (OrbitAngle + 0.09) % (math.pi * 2)
+        local off = Vector3.new(math.cos(OrbitAngle) * dist, 1.2, math.sin(OrbitAngle) * dist)
+        local pos = tPos + off
+        return CFrame.lookAt(pos, Vector3.new(tPos.X, pos.Y, tPos.Z))
+    elseif mode == "Under Target" then
+        local pos = tPos - Vector3.new(0, 6.2, 0)
+        return CFrame.lookAt(pos, tPos)
+    else -- "Behind Target"
+        local look = Vector3.new(trp.CFrame.LookVector.X, 0, trp.CFrame.LookVector.Z)
+        if look.Magnitude < 0.01 then look = Vector3.new(0, 0, -1) else look = look.Unit end
+        local pos = tPos - look * dist + Vector3.new(0, 0.5, 0)
+        return CFrame.lookAt(pos, Vector3.new(tPos.X, pos.Y, tPos.Z))
+    end
+end
+
+local function stepAutofarm()
+    local farming = State.Autofarm.Enabled or State.AFKMaster.Enabled
+    if not farming then
+        Runtime.Retreating = false
+        Runtime.CurrentTargetName = "None"
+        Runtime.CurrentTargetHP = 0
+        Runtime.CurrentTargetDist = 0
+        Runtime.StatusText = State.Combat.KillAura and "KillAura Active" or "Idle"
+        return
+    end
+
+    local alive, char, hum, hrp = isLocalAlive()
+    if not alive then
+        Runtime.StatusText = "Waiting for Respawn..."
+        return
+    end
+
+    local inArena = LocalPlayer:GetAttribute("InArena") == true
+    local hpPct = (hum.Health / math.max(1, hum.MaxHealth)) * 100
+
+    -- Low HP Retreat check
+    if State.Autofarm.LowHPRetreat then
+        if not Runtime.Retreating and hpPct <= State.Autofarm.LowHPPercent then
+            Runtime.Retreating = true
+        elseif Runtime.Retreating and hpPct >= State.Autofarm.HealTargetPercent then
+            Runtime.Retreating = false
+        end
+    else
+        Runtime.Retreating = false
+    end
+
+    if Runtime.Retreating then
+        Runtime.StatusText = string.format("Retreating (HP %d%%)", math.floor(hpPct))
+        if inArena then
+            local combatUntil = LocalPlayer:GetAttribute("CombatUntil") or 0
+            if combatUntil <= Workspace:GetServerTimeNow() then
+                returnToLobby()
+            else
+                local safeSky = Vector3.new(hrp.Position.X, 220, hrp.Position.Z)
+                hrp.AssemblyLinearVelocity = Vector3.zero
+                char:PivotTo(CFrame.new(safeSky))
+            end
+        end
+        return
+    end
+
+    -- Auto Enter Arena
+    if not inArena then
+        if State.Autofarm.AutoEnterArena then
+            Runtime.StatusText = "Entering Arena..."
+            if os.clock() - LastArenaEnterAttempt > 1.2 then
+                LastArenaEnterAttempt = os.clock()
+                enterArena()
+            end
+        else
+            Runtime.StatusText = "In Lobby (Waiting)"
+        end
+        return
+    end
+
+    -- Void / Fall rescue
+    if State.Autofarm.VoidRescue and hrp.Position.Y < 45 and os.clock() - LastVoidRescue > 0.35 then
+        LastVoidRescue = os.clock()
+        hrp.AssemblyLinearVelocity = Vector3.zero
+        char:PivotTo(CFrame.new(getArenaSpawnPos()))
+        Runtime.StatusText = "Void Rescue!"
+        return
+    end
+
+    local targets = collectTargets(hrp.Position, true)
+    local best = pickBestFarmTarget(targets)
+    if not best then
+        Runtime.CurrentTargetName = "Scanning..."
+        Runtime.CurrentTargetHP = 0
+        Runtime.CurrentTargetDist = 0
+        Runtime.StatusText = "Scanning Arena..."
+        return
+    end
+
+    Runtime.CurrentTargetName = best.Model.Name
+    Runtime.CurrentTargetHP = math.floor(best.HP)
+    Runtime.CurrentTargetDist = math.floor(best.Dist)
+    Runtime.StatusText = "Farming: " .. best.Model.Name
+
+    if not isIncapacitated(char) then
+        local goalCF = getFarmGoalCFrame(best)
+        hrp.AssemblyLinearVelocity = Vector3.zero
+        hrp.AssemblyAngularVelocity = Vector3.zero
+        char:PivotTo(goalCF)
+    end
+end
+
+-- =========================================================
+-- Pooled Drawing & Highlight ESP
+-- =========================================================
+local ESPPool = {}
+local DrawingOK = (type(Drawing) == "table" or type(Drawing) == "userdata") and pcall(function()
+    local d = Drawing.new("Line")
+    d:Remove()
+end)
+
+local function newDraw(kind, props)
+    if not DrawingOK then return nil end
+    local obj = Drawing.new(kind)
+    for k, v in pairs(props) do
+        pcall(function() obj[k] = v end)
+    end
+    return obj
+end
+
+local function destroyESPEntry(entry)
+    if not entry then return end
+    for _, d in pairs(entry.Drawings) do
+        pcall(function() d:Remove() end)
+    end
+    if entry.Cham then
+        pcall(function() entry.Cham:Destroy() end)
+    end
+end
+
+local function clearAllESP()
+    for model, entry in pairs(ESPPool) do
+        destroyESPEntry(entry)
+        ESPPool[model] = nil
+    end
+end
+
+local function updateESP()
+    if not State.Visuals.ESPEnabled then
+        if next(ESPPool) ~= nil then clearAllESP() end
+        return
+    end
+    local cam = Workspace.CurrentCamera
+    if not cam then return end
+    local myChar = LocalPlayer.Character
+    local myHrp = myChar and myChar:FindFirstChild("HumanoidRootPart")
+    local seen = {}
+
+    local function processModel(model, isNPC)
+        if not model or model == myChar or not model:IsDescendantOf(Workspace) then return end
+        local _, hum, hrp = getCharParts(model)
+        if not (hum and hrp and hum.Health > 0) then return end
+        local dist = myHrp and (hrp.Position - myHrp.Position).Magnitude or (hrp.Position - cam.CFrame.Position).Magnitude
+        if dist > State.Visuals.ESPMaxDist then return end
+        seen[model] = true
+
+        local entry = ESPPool[model]
+        if not entry then
+            entry = {
+                Drawings = {
+                    Box = newDraw("Square", { Thickness = 1.4, Filled = false, Visible = false }),
+                    Name = newDraw("Text", { Size = 13, Center = true, Outline = true, Visible = false, Font = 2 }),
+                    HpBg = newDraw("Square", { Thickness = 1, Filled = true, Color = Color3.fromRGB(16, 16, 20), Visible = false }),
+                    HpFill = newDraw("Square", { Thickness = 1, Filled = true, Visible = false }),
+                    Tracer = newDraw("Line", { Thickness = 1.2, Visible = false }),
+                },
+                Cham = nil,
+            }
+            ESPPool[model] = entry
+        end
+
+        local color = isNPC and Color3.fromRGB(255, 196, 70) or Color3.fromRGB(255, 86, 98)
+        if State.Visuals.ESPChams then
+            if not (entry.Cham and entry.Cham.Parent == model) then
+                if entry.Cham then pcall(function() entry.Cham:Destroy() end) end
+                local hl = Instance.new("Highlight")
+                hl.Name = "__AC_Cham"
+                hl.FillColor = color
+                hl.OutlineColor = Color3.new(1, 1, 1)
+                hl.FillTransparency = 0.65
+                hl.OutlineTransparency = 0.15
+                hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+                hl.Adornee = model
+                hl.Parent = model
+                entry.Cham = hl
+            end
+        elseif entry.Cham then
+            pcall(function() entry.Cham:Destroy() end)
+            entry.Cham = nil
+        end
+
+        local topPos = hrp.Position + Vector3.new(0, 2.8, 0)
+        local botPos = hrp.Position - Vector3.new(0, 3.0, 0)
+        local tv, onScreen = cam:WorldToViewportPoint(topPos)
+        local bv = cam:WorldToViewportPoint(botPos)
+
+        local D = entry.Drawings
+        if not onScreen or tv.Z <= 0 then
+            for _, d in pairs(D) do d.Visible = false end
+            return
+        end
+
+        local h = math.max(12, math.abs(bv.Y - tv.Y))
+        local w = h * 0.58
+        local x = tv.X - w * 0.5
+        local y = tv.Y
+
+        if D.Box then
+            D.Box.Visible = State.Visuals.ESPBoxes
+            D.Box.Position = Vector2.new(x, y)
+            D.Box.Size = Vector2.new(w, h)
+            D.Box.Color = color
+        end
+        if D.Name then
+            D.Name.Visible = State.Visuals.ESPNames
+            D.Name.Text = string.format("%s [%d]", model.Name, math.floor(dist))
+            D.Name.Position = Vector2.new(tv.X, y - 16)
+            D.Name.Color = Color3.new(1, 1, 1)
+        end
+        if D.HpBg and D.HpFill then
+            local showHP = State.Visuals.ESPHealth
+            D.HpBg.Visible = showHP
+            D.HpFill.Visible = showHP
+            if showHP then
+                local frac = math.clamp(hum.Health / math.max(1, hum.MaxHealth), 0, 1)
+                local barH = h * frac
+                D.HpBg.Position = Vector2.new(x - 6, y)
+                D.HpBg.Size = Vector2.new(3, h)
+                D.HpFill.Position = Vector2.new(x - 6, y + (h - barH))
+                D.HpFill.Size = Vector2.new(3, barH)
+                D.HpFill.Color = Color3.fromRGB(math.floor(255 * (1 - frac)), math.floor(230 * frac), 80)
+            end
+        end
+        if D.Tracer then
+            D.Tracer.Visible = State.Visuals.ESPTracers
+            if State.Visuals.ESPTracers then
+                local vp = cam.ViewportSize
+                D.Tracer.From = Vector2.new(vp.X * 0.5, vp.Y)
+                D.Tracer.To = Vector2.new(tv.X, bv.Y)
+                D.Tracer.Color = color
+            end
+        end
+    end
+
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LocalPlayer and plr.Character then
+            processModel(plr.Character, false)
+        end
+    end
+    if State.Visuals.ESPShowNPCs then
+        local g = Workspace:FindFirstChild("Game")
+        if g then
+            for _, fn in ipairs({ "NPCFighters", "TrainingDummies", "CombatDummies" }) do
+                local f = g:FindFirstChild(fn)
+                if f then
+                    for _, m in ipairs(f:GetChildren()) do
+                        if m:IsA("Model") then processModel(m, true) end
+                    end
+                end
+            end
+        end
+    end
+
+    for model, entry in pairs(ESPPool) do
+        if not seen[model] then
+            destroyESPEntry(entry)
+            ESPPool[model] = nil
+        end
+    end
+end
+
+-- =========================================================
+-- World Visuals, Movement Overrides & VFX Reducer
+-- =========================================================
+local function applyWorldVisuals()
+    if State.Visuals.Fullbright then
+        Lighting.Ambient = Color3.fromRGB(205, 205, 205)
+        Lighting.OutdoorAmbient = Color3.fromRGB(205, 205, 205)
+        Lighting.Brightness = 2.0
+        Lighting.ClockTime = 14
+    else
+        Lighting.Ambient = OrigLighting.Ambient
+        Lighting.OutdoorAmbient = OrigLighting.OutdoorAmbient
+        Lighting.Brightness = OrigLighting.Brightness
+        Lighting.ClockTime = OrigLighting.ClockTime
+    end
+
+    if State.Visuals.NoFog then
+        Lighting.FogEnd = 100000
+        Lighting.FogStart = 99999
+    else
+        Lighting.FogEnd = OrigLighting.FogEnd
+        Lighting.FogStart = OrigLighting.FogStart
+    end
+
+    LocalPlayer:SetAttribute("NoScreenShake", State.Visuals.DisableScreenShake and true or OrigNoShake)
+end
+
+applyWorldVisuals()
+
+bindSig(UserInputService.JumpRequest, function()
+    if State.Unloaded or not State.Movement.InfiniteJump then return end
+    local alive, _, hum = isLocalAlive()
+    if alive and hum then
+        hum:ChangeState(Enum.HumanoidStateType.Jumping)
+    end
+end)
+
+bindSig(LocalPlayer.Idled, function()
+    if State.Unloaded or not (State.Autofarm.AntiAFK or State.AFKMaster.Enabled) then return end
+    pcall(function()
+        VirtualUser:CaptureController()
+        VirtualUser:ClickButton2(Vector2.new())
+    end)
+end)
+
+bindSig(RunService.Heartbeat, function()
+    if State.Unloaded then return end
+    local alive, char, hum, hrp = isLocalAlive()
+    if alive and char and hum then
+        if State.Movement.SpeedOverride then
+            hum.WalkSpeed = State.Movement.WalkSpeed
+        end
+        if State.Movement.JumpOverride then
+            hum.JumpHeight = State.Movement.JumpHeight
+        end
+        if State.Movement.AntiRagdoll then
+            if char:GetAttribute("Ragdolled") == true then
+                char:SetAttribute("Ragdolled", false)
+            end
+            if hum:GetState() == Enum.HumanoidStateType.Physics then
+                hum:ChangeState(Enum.HumanoidStateType.GettingUp)
+            end
+        end
+        if State.Movement.Noclip then
+            for _, p in ipairs(char:GetChildren()) do
+                if p:IsA("BasePart") then p.CanCollide = false end
+            end
+        end
+    end
+
+    performKillAuraTick()
+    stepAutofarm()
+end)
+
+bindSig(RunService.RenderStepped, function()
+    if State.Unloaded then return end
+    updateESP()
+end)
+
+-- Background loops: Auto-Upgrades, Stats Telemetry, VFX Cleanup, Anti-AFK Pulse
+task.spawn(function()
+    while not State.Unloaded do
+        local h, k, c = getStats()
+        Runtime.CurrentHits = h
+        Runtime.CurrentKills = k
+        Runtime.CurrentCoins = c
+        local elapsedMin = math.max(0.05, (os.clock() - Runtime.SessionStart) / 60)
+        Runtime.HitsPerMin = math.max(0, (h - Runtime.StartHits) / elapsedMin)
+
+        if State.Visuals.ReduceVFX then
+            for _, fn in ipairs({ "AbilityFX", "DestructionDebris" }) do
+                local f = Workspace:FindFirstChild(fn)
+                if f then
+                    for _, ch in ipairs(f:GetChildren()) do
+                        pcall(function() ch:Destroy() end)
+                    end
+                end
+            end
+        end
+
+        local now = os.clock()
+        if (State.Upgrades.AutoClaimFundamentals or State.AFKMaster.Enabled) and now - Runtime.LastClaimAt >= 1.5 then
+            Runtime.LastClaimAt = now
+            local claimed = claimAvailableFundamentals()
+            if claimed > 0 and (State.Upgrades.AutoCraftAbilities or State.AFKMaster.Enabled) then
+                craftNextAvailable(3)
+                if State.Upgrades.AutoEquipBest or State.AFKMaster.Enabled then
+                    equipBestLoadout(false)
+                end
+            end
+        end
+
+        if (State.Upgrades.AutoCraftAbilities or State.AFKMaster.Enabled) and now - Runtime.LastCraftAt >= State.Upgrades.CraftDelay then
+            Runtime.LastCraftAt = now
+            local crafted = craftNextAvailable(1)
+            if crafted > 0 and (State.Upgrades.AutoEquipBest or State.AFKMaster.Enabled) then
+                equipBestLoadout(false)
+            end
+        end
+
+        if (State.Upgrades.AutoEquipBest or State.AFKMaster.Enabled) and Runtime.LastEquipSig == "" then
+            equipBestLoadout(false)
+        end
+
+        if State.Upgrades.AutoEquipTitle then
+            checkAutoTitles()
+        end
+
+        task.wait(0.6)
+    end
+end)
+
+task.spawn(function()
+    while not State.Unloaded do
+        task.wait(55)
+        if State.Unloaded then break end
+        if State.Autofarm.AntiAFK or State.AFKMaster.Enabled then
+            pcall(function()
+                VirtualUser:CaptureController()
+                VirtualUser:ClickButton2(Vector2.new())
+            end)
+        end
+    end
+end)
+
+-- =========================================================
+-- Zentynal UI
+-- =========================================================
+local okHub, Hub = pcall(function()
+    return loadstring(game:HttpGet("https://raw.githubusercontent.com/HopeThisWorkPpp/Beyond-nen/main/ZentynalHub.lua"))()
+end)
+if not (okHub and type(Hub) == "table" and Hub.Create) then
+    warn("[Zentynal Ability Craft] Couldn't load the Zentynal UI: " .. tostring(Hub))
+    return
+end
+
+local window = Hub.Create({ Game = "Ability Craft", Supported = true, ToggleKey = State.MenuKey })
+local ctrls = {}
+
+local function notify(t, c)
+    pcall(function() window:Notify({ Title = t, Content = c, Duration = 4 }) end)
+end
+
+local function refreshUI()
+    for _, c in pairs(ctrls) do
+        pcall(function() c.ctrl:Set(c.tbl[c.key], true) end)
+    end
+end
+
+local function toggle(sec, text, tbl, key, onChange, desc)
+    local c = sec:Toggle({ Text = text, Description = desc, Default = tbl[key] == true, Callback = function(v)
+        if tbl[key] == v then return end
+        tbl[key] = v
+        if onChange then pcall(onChange, v) end
+    end })
+    ctrls[#ctrls + 1] = { ctrl = c, tbl = tbl, key = key }
+    return c
+end
+
+local function slider(sec, text, tbl, key, min, max, step, fmt)
+    local c = sec:Slider({ Text = text, Min = min, Max = max, Default = tbl[key], Increment = step, Format = fmt,
+        Callback = function(v) tbl[key] = v end })
+    ctrls[#ctrls + 1] = { ctrl = c, tbl = tbl, key = key }
+    return c
+end
+
+local function dropdown(sec, text, tbl, key, options)
+    local c = sec:Dropdown({ Text = text, Options = options, Default = tbl[key], Callback = function(v) tbl[key] = v end })
+    ctrls[#ctrls + 1] = { ctrl = c, tbl = tbl, key = key }
+    return c
+end
+
+window:AddGroup("Ability Craft")
+
+-- Farm tab ----------------------------------------------------------
+local lblNextFund, lblCrafted, lblLoadout
+do
+    local tab = window:AddTab("Farm", "Farm")
+    local top = tab:Section("Session", "Left")
+    top:Stats({
+        { "Hits", function() return tostring(math.floor(Runtime.CurrentHits)) end },
+        { "Hits/min", function() return string.format("%.1f", Runtime.HitsPerMin) end },
+        { "Kills", function() return string.format("%d (+%d)", Runtime.CurrentKills, math.max(0, Runtime.CurrentKills - Runtime.StartKills)) end },
+        { "Fundamentals", function() return string.format("%d/%d", Runtime.OwnedFundCount, Runtime.TotalFundCount) end },
+        { "Crafted", function() return string.format("%d/%d", Runtime.CraftedCount, Runtime.TotalRecipeCount) end },
+        { "Status", function() return tostring(Runtime.StatusText) end },
+    }, 3)
+
+    local master = tab:Section("AFK master", "Left")
+    toggle(master, "AFK Master Mode", State.AFKMaster, "Enabled", function(on)
+        if on then
+            State.Combat.KillAura = true
+            State.Autofarm.Enabled = true
+            State.Autofarm.AntiAFK = true
+            State.Upgrades.AutoClaimFundamentals = true
+            State.Upgrades.AutoCraftAbilities = true
+            State.Upgrades.AutoEquipBest = true
+        else
+            State.Combat.KillAura = false
+            State.Autofarm.Enabled = false
+        end
+        for _, cb in ipairs(RefreshCallbacks) do pcall(cb) end
+        refreshUI()
+    end, "Farm + KillAura + upgrades + Anti-AFK in one switch")
+    master:Button({ Text = "Enter arena now", Callback = enterArena })
+    master:Button({ Text = "Return to lobby", Callback = returnToLobby })
+    master:Button({ Text = "Upgrade & equip now", Callback = function()
+        task.spawn(function()
+            claimAvailableFundamentals()
+            craftNextAvailable(5)
+            equipBestLoadout(true)
+        end)
+    end })
+    master:Button({ Text = "Practice zone", Callback = teleportToPractice })
+
+    local af = tab:Section("AFK arena autofarm", "Right")
+    toggle(af, "Enable AFK autofarm", State.Autofarm, "Enabled")
+    toggle(af, "Auto-enter arena from lobby", State.Autofarm, "AutoEnterArena")
+    dropdown(af, "Positioning mode", State.Autofarm, "PositionMode", { "Behind Target", "Above Target", "Orbit Strafe", "Under Target" })
+    dropdown(af, "Target priority", State.Autofarm, "Priority", { "Smart (NPCs > Low HP)", "Nearest", "Lowest HP", "Players First" })
+    slider(af, "Orbit / behind distance", State.Autofarm, "OrbitDist", 3, 12, 0.2, "%.1f")
+    slider(af, "Hover height (above)", State.Autofarm, "HoverHeight", 4, 12, 0.2, "%.1f")
+
+    local safe = tab:Section("Safety & recovery", "Right")
+    toggle(safe, "Void / ring-out rescue", State.Autofarm, "VoidRescue")
+    toggle(safe, "Low-HP retreat & heal", State.Autofarm, "LowHPRetreat")
+    slider(safe, "Retreat HP threshold", State.Autofarm, "LowHPPercent", 10, 60, 5, "%d%%")
+    slider(safe, "Resume HP threshold", State.Autofarm, "HealTargetPercent", 50, 99, 5, "%d%%")
+    toggle(safe, "Anti-AFK (no 20m kick)", State.Autofarm, "AntiAFK")
+end
+
+-- Combat tab --------------------------------------------------------
+do
+    local tab = window:AddTab("Combat", "Combat")
+    local ka = tab:Section("KillAura", "Left")
+    toggle(ka, "Enable KillAura", State.Combat, "KillAura")
+    dropdown(ka, "Target mode", State.Combat, "TargetMode", { "Multi-Target", "Nearest", "Lowest HP" })
+    slider(ka, "Reach distance", State.Combat, "Reach", 6, 14, 0.5, "%.1f")
+    slider(ka, "Swing cooldown", State.Combat, "SwingCooldown", 0.40, 1.00, 0.02, "%.2f")
+    toggle(ka, "Smart combo (skip finisher ragdoll)", State.Combat, "SmartCombo")
+    toggle(ka, "Auto face target", State.Combat, "AutoFace")
+
+    local ab = tab:Section("Abilities & defense", "Left")
+    toggle(ab, "Auto-cast equipped abilities", State.Combat, "AutoAbilities")
+    toggle(ab, "Auto-recast ability follow-ups", State.Combat, "AutoRecast")
+    toggle(ab, "Auto-block incoming swings", State.Combat, "AutoBlock")
+
+    local fl = tab:Section("Target filters", "Right")
+    toggle(fl, "Target arena players", State.Combat, "TargetPlayers")
+    toggle(fl, "Target NPC fighters", State.Combat, "TargetNPCs")
+    toggle(fl, "Target training dummies", State.Combat, "TargetDummies")
+    toggle(fl, "Target AdminEvent enemies", State.Combat, "TargetAdminEnemies")
+    toggle(fl, "Ignore immune / ragdolled", State.Combat, "IgnoreImmune")
+    toggle(fl, "Ignore front-blocking", State.Combat, "IgnoreBlocking")
+end
+
+-- Upgrades tab ------------------------------------------------------
+do
+    local tab = window:AddTab("Upgrades", "Upgrades")
+    local up = tab:Section("Automated progression", "Left")
+    toggle(up, "Auto-claim fundamentals", State.Upgrades, "AutoClaimFundamentals")
+    toggle(up, "Auto-craft new abilities", State.Upgrades, "AutoCraftAbilities")
+    toggle(up, "Auto-equip best DPS loadout", State.Upgrades, "AutoEquipBest")
+    toggle(up, "Auto-equip unlocked titles", State.Upgrades, "AutoEquipTitle")
+    slider(up, "Craft throttle delay", State.Upgrades, "CraftDelay", 1.1, 3.0, 0.1, "%.1f")
+
+    local act = tab:Section("Manual actions", "Right")
+    lblNextFund = act:Label("Next fundamental: checking...")
+    lblCrafted = act:Label("Crafted: 0 / 364")
+    lblLoadout = act:Label("Loadout: auto")
+    act:Button({ Text = "Claim fundamentals", Callback = function() task.spawn(claimAvailableFundamentals) end })
+    act:Button({ Text = "Craft batch (5x)", Callback = function() task.spawn(function() craftNextAvailable(5) end) end })
+    act:Button({ Text = "Craft all available", Callback = function() task.spawn(function() craftNextAvailable(400) end) end })
+    act:Button({ Text = "Equip best loadout", Callback = function() task.spawn(function() equipBestLoadout(true) end) end })
+end
+
+-- Movement tab ------------------------------------------------------
+do
+    local tab = window:AddTab("Movement", "Movement")
+    local mv = tab:Section("Locomotion", "Left")
+    toggle(mv, "WalkSpeed override", State.Movement, "SpeedOverride")
+    slider(mv, "WalkSpeed", State.Movement, "WalkSpeed", 16, 100, 1, "%d")
+    toggle(mv, "JumpHeight override", State.Movement, "JumpOverride")
+    slider(mv, "JumpHeight", State.Movement, "JumpHeight", 7, 60, 1, "%d")
+    toggle(mv, "Infinite jump", State.Movement, "InfiniteJump")
+    toggle(mv, "Anti-ragdoll", State.Movement, "AntiRagdoll")
+    toggle(mv, "Noclip", State.Movement, "Noclip")
+
+    local tp = tab:Section("Teleports", "Right")
+    tp:Button({ Text = "Enter arena", Callback = enterArena })
+    tp:Button({ Text = "Return to lobby", Callback = returnToLobby })
+    tp:Button({ Text = "Practice zone", Callback = teleportToPractice })
+    tp:Button({ Text = "Fundamental shop", Callback = function()
+        local alive, char = isLocalAlive()
+        if alive then char:PivotTo(CFrame.new(98, 704, -12260)) end
+    end })
+    tp:Button({ Text = "Duels lobby", Callback = function()
+        local alive, char = isLocalAlive()
+        local d = Workspace:FindFirstChild("Game") and Workspace.Game:FindFirstChild("Map") and Workspace.Game.Map:FindFirstChild("Duels")
+        local p = d and d:FindFirstChild("LobbyPortal") and d.LobbyPortal:FindFirstChild("Trigger")
+        if alive and p then char:PivotTo(CFrame.new(p.Position + Vector3.new(0, 4, 4))) end
+    end })
+    tp:Button({ Text = "TP to nearest target", Callback = function()
+        local alive, char, _, hrp = isLocalAlive()
+        if not alive then return end
+        local list = collectTargets(hrp.Position, false)
+        table.sort(list, function(a, b) return a.Dist < b.Dist end)
+        if list[1] and list[1].Root then
+            char:PivotTo(CFrame.new(list[1].Root.Position + Vector3.new(0, 2, 4), list[1].Root.Position))
+        end
+    end })
+end
+
+-- Visuals tab -------------------------------------------------------
+do
+    local tab = window:AddTab("Visuals", "Visuals")
+    local esp = tab:Section("Player & NPC ESP", "Left")
+    toggle(esp, "Enable ESP", State.Visuals, "ESPEnabled", function(on) if not on then clearAllESP() end end)
+    toggle(esp, "Boxes", State.Visuals, "ESPBoxes")
+    toggle(esp, "Names & distance", State.Visuals, "ESPNames")
+    toggle(esp, "Health bars", State.Visuals, "ESPHealth")
+    toggle(esp, "Tracers", State.Visuals, "ESPTracers")
+    toggle(esp, "Chams (highlight)", State.Visuals, "ESPChams")
+    toggle(esp, "Show NPCs & dummies", State.Visuals, "ESPShowNPCs")
+    slider(esp, "Max ESP distance", State.Visuals, "ESPMaxDist", 100, 1200, 25, "%d")
+
+    local wld = tab:Section("World & performance", "Right")
+    toggle(wld, "Fullbright", State.Visuals, "Fullbright", applyWorldVisuals)
+    toggle(wld, "Remove fog", State.Visuals, "NoFog", applyWorldVisuals)
+    toggle(wld, "Disable screen shake", State.Visuals, "DisableScreenShake", applyWorldVisuals)
+    toggle(wld, "AFK VFX reducer (boost FPS)", State.Visuals, "ReduceVFX")
+end
+
+-- Settings (always last) --------------------------------------------
+local unload
+do
+    local tab = Hub.AddSettings(window)
+    local cfg = tab:Section("Ability Craft", "Left")
+    toggle(cfg, "Auto-reload on teleport", State.Misc, "AutoQueueTeleport")
+    cfg:Button({ Text = "Save config", Callback = function()
+        notify("Config", saveConfig() and "Saved." or "Couldn't save (executor has no writefile).")
+    end })
+    cfg:Button({ Text = "Load config", Callback = function()
+        if loadConfig() then
+            for _, cb in ipairs(RefreshCallbacks) do pcall(cb) end
+            applyWorldVisuals()
+            refreshUI()
+            notify("Config", "Loaded.")
+        else
+            notify("Config", "No saved config found.")
+        end
+    end })
+    cfg:Button({ Text = "Rejoin server", Callback = function()
+        pcall(function() game:GetService("TeleportService"):TeleportToPlaceInstance(game.PlaceId, game.JobId, LocalPlayer) end)
+    end })
+    cfg:Button({ Text = "Unload script", Callback = function() if unload then unload() end end })
+    cfg:Label("Target: Ability Craft (100528969248837)")
+end
+
+-- Live telemetry for the upgrade labels
+task.spawn(function()
+    while not State.Unloaded do
+        pcall(function()
+            lblNextFund:Set("Next fundamental: " .. tostring(Runtime.NextFundamentalText))
+            lblCrafted:Set(string.format("Crafted: %d / %d", Runtime.CraftedCount, Runtime.TotalRecipeCount))
+            if HotbarAPI then
+                local names = {}
+                for i = 1, 3 do
+                    local s = HotbarAPI.GetSlot(i)
+                    names[#names + 1] = s and s.Name or "Empty"
+                end
+                lblLoadout:Set("Slots: " .. table.concat(names, " | "))
+            end
+        end)
+        task.wait(0.5)
+    end
+end)
+
+-- Queue on teleport
+if queueTeleport and isfile and readfile then
+    bindSig(LocalPlayer.OnTeleport, function()
+        if State.Misc.AutoQueueTeleport and isfile(SCRIPT_FILE) then
+            pcall(function() queueTeleport(readfile(SCRIPT_FILE)) end)
+        end
+    end)
+end
+
+-- =========================================================
+-- Clean Unload Handler
+-- =========================================================
+function unload()
+    if State.Unloaded then return end
+    State.Unloaded = true
+    State.AFKMaster.Enabled = false
+    State.Autofarm.Enabled = false
+    State.Combat.KillAura = false
+    State.Visuals.ESPEnabled = false
+    saveConfig()
+
+    for _, c in ipairs(Connections) do
+        pcall(function() c:Disconnect() end)
+    end
+    table.clear(Connections)
+
+    clearAllESP()
+
+    Lighting.Ambient = OrigLighting.Ambient
+    Lighting.OutdoorAmbient = OrigLighting.OutdoorAmbient
+    Lighting.Brightness = OrigLighting.Brightness
+    Lighting.ClockTime = OrigLighting.ClockTime
+    Lighting.FogEnd = OrigLighting.FogEnd
+    Lighting.FogStart = OrigLighting.FogStart
+    LocalPlayer:SetAttribute("NoScreenShake", OrigNoShake)
+
+    if Remotes.Combat then
+        pcall(function() Remotes.Combat:FireServer("Block", false) end)
+    end
+
+    pcall(function() window:Destroy() end)
+    if envGlobal[INSTANCE_KEY] and envGlobal[INSTANCE_KEY].Unload == unload then
+        envGlobal[INSTANCE_KEY] = nil
+    end
+end
+
+envGlobal[INSTANCE_KEY] = { Unload = unload, State = State, Runtime = Runtime }
+notify("Zentynal", "Ability Craft loaded. Press " .. State.MenuKey.Name .. " to show/hide.")
