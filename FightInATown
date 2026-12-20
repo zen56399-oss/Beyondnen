@@ -60,6 +60,7 @@ local S = {
     NoCooldowns = false, NoLandLock = false, LongSlide = false, NoFallRagdoll = false,
     -- visuals
     ESP = false, ESPInfo = true, ESPMax = 300, VaultESP = false, VaultAuto = false,
+    VaultFly = false, FlySpeed = 62, FlyCash = true,
 }
 local CFG = "ZentynalFightInATown.json"
 pcall(function()
@@ -1778,6 +1779,222 @@ local function ReapplyMods()
     ParkourApply()
 end
 
+local FarmStart, FarmStop
+do
+---------------------------------------------------------------- VAULT FARM (fly to papers -> keypad -> cash)
+local CollectionService = game:GetService("CollectionService")
+local VIM = select(2, pcall(function() return game:GetService("VirtualInputManager") end))
+local Farm = { phase = "IDLE", conn = nil, noclipConn = nil, saved = {}, lastCollect = 0, vault = nil, vaultScan = 0, keypad = nil, paperSent = {} }
+
+local function fRoot()
+    local c = lp.Character
+    return c and (c:FindFirstChild("HumanoidRootPart") or c:FindFirstChild("UpperTorso"))
+end
+local function fPos(inst)
+    if not inst or not inst.Parent then return nil end
+    if inst:IsA("BasePart") then return inst.Position end
+    if inst:IsA("Model") then return inst:GetPivot().Position end
+    if inst:IsA("Attachment") then return inst.WorldPosition end
+    return inst.Parent and inst.Parent:IsA("BasePart") and inst.Parent.Position or nil
+end
+local function hasBit(mask, n)
+    return type(mask) == "number" and type(n) == "number" and bit32.band(mask, bit32.lshift(1, n - 1)) ~= 0
+end
+
+-- noclip (originals are saved and restored)
+local function noclipOn()
+    if Farm.noclipConn then return end
+    Farm.noclipConn = RunService.Stepped:Connect(function()
+        local c = lp.Character
+        if not c then return end
+        for _, p in ipairs(c:GetDescendants()) do
+            if p:IsA("BasePart") then
+                if Farm.saved[p] == nil then Farm.saved[p] = p.CanCollide end
+                p.CanCollide = false
+            end
+        end
+    end)
+end
+local function noclipOff()
+    if Farm.noclipConn then Farm.noclipConn:Disconnect() Farm.noclipConn = nil end
+    for p, v in pairs(Farm.saved) do
+        if p and p.Parent then pcall(function() p.CanCollide = v end) end
+    end
+    table.clear(Farm.saved)
+end
+
+-- moves toward target; returns true once within `arrive` studs
+local function flyTo(target, dt, arrive)
+    local hrp = fRoot()
+    if not hrp or not target then return false end
+    noclipOn()
+    local delta = target - hrp.Position
+    local dist = delta.Magnitude
+    if dist <= arrive then return true end
+    local step = math.min(dist, S.FlySpeed * math.clamp(dt or 0.016, 0.008, 0.08))
+    pcall(function()
+        hrp.AssemblyLinearVelocity = Vector3.zero
+        hrp.AssemblyAngularVelocity = Vector3.zero
+        hrp.CFrame = CFrame.new(hrp.Position + delta.Unit * step, target)
+    end)
+    return false
+end
+
+-- presses R and fires any prompt / click detector on or next to the target (throttled)
+local function collectNear(inst)
+    local now = os.clock()
+    if now - Farm.lastCollect < 0.45 then return end
+    Farm.lastCollect = now
+    if VIM then
+        pcall(function()
+            VIM:SendKeyEvent(true, Enum.KeyCode.R, false, game)
+            task.delay(0.08, function() pcall(function() VIM:SendKeyEvent(false, Enum.KeyCode.R, false, game) end) end)
+        end)
+    end
+    if not inst or not inst.Parent then return end
+    local roots = { inst }
+    if inst.Parent ~= Workspace then table.insert(roots, inst.Parent) end
+    for _, r in ipairs(roots) do
+        for _, d in ipairs(r:GetDescendants()) do
+            if d:IsA("ProximityPrompt") then
+                pcall(function()
+                    if fireproximityprompt then
+                        fireproximityprompt(d)
+                    else
+                        d:InputHoldBegin()
+                        task.delay(0.06, function() pcall(function() d:InputHoldEnd() end) end)
+                    end
+                end)
+            elseif d:IsA("ClickDetector") and fireclickdetector then
+                pcall(fireclickdetector, d)
+            end
+        end
+    end
+end
+
+local function nearest(list, filter)
+    local hrp = fRoot()
+    local o = hrp and hrp.Position or Vector3.zero
+    local best, bestPos, bestD = nil, nil, math.huge
+    for _, part in ipairs(list) do
+        if part.Parent and (not filter or filter(part)) then
+            local p = fPos(part)
+            if p then
+                local d = (p - o).Magnitude
+                if d < bestD then best, bestPos, bestD = part, p, d end
+            end
+        end
+    end
+    return best, bestPos
+end
+
+local function paperList()
+    local list = CollectionService:GetTagged("VaultPaper")
+    if #list == 0 and VC and VC.Papers then
+        local f = Workspace:FindFirstChild((VC.Papers.Store or "") .. "Papers") or Workspace:FindFirstChild("VaultPapers")
+        if f then list = f:GetChildren() end
+    end
+    return list
+end
+
+local function findVault()
+    if Farm.vault and Farm.vault.Parent then return Farm.vault end
+    if os.clock() - Farm.vaultScan < 3 then return nil end
+    Farm.vaultScan = os.clock()
+    for _, d in ipairs(Workspace:GetDescendants()) do
+        if d:IsA("Model") and d:GetAttribute("VaultOpen") ~= nil and d:GetAttribute("VaultAt") ~= nil then
+            Farm.vault = d
+            return d
+        end
+    end
+end
+
+local function findKeypad()
+    if Farm.keypad and Farm.keypad.Parent then return Farm.keypad end
+    local map = Workspace:FindFirstChild("Map")
+    local name = VC and VC.Keypad and VC.Keypad.Model
+    if not (map and name) then return nil end
+    for _, d in ipairs(map:GetDescendants()) do
+        if d.Name == name and d:IsA("Model") then Farm.keypad = d return d end
+    end
+end
+
+local function setPhase(p)
+    if Farm.phase == p then return end
+    Farm.phase = p
+    notify("Vault farm", p)
+end
+
+FarmStop = function()
+    if Farm.conn then Farm.conn:Disconnect() Farm.conn = nil end
+    noclipOff()
+    Farm.phase = "IDLE"
+end
+
+FarmStart = function()
+    if Farm.conn then return end
+    local Packets = req(SharedF:FindFirstChild("Packets"))
+    S.VaultAuto = true -- the keypad code is entered by the vault code module above
+    Farm.phase = "IDLE"
+    Farm.conn = RunService.Heartbeat:Connect(function(dt)
+        if not (H.alive and S.VaultFly) then FarmStop() return end
+        local hrp = fRoot()
+        if not hrp then return end
+
+        local mask = lp:GetAttribute("VaultPapers")
+        local vault = findVault()
+        local open = vault and vault:GetAttribute("VaultOpen") == true
+
+        -- 1) papers
+        local paper, paperPos = nearest(paperList(), function(p)
+            local n = p:GetAttribute("Paper")
+            return type(n) == "number" and not hasBit(mask, n)
+        end)
+        if paper then
+            setPhase("Papers")
+            if flyTo(paperPos + Vector3.new(0, 1.5, 0), dt, 4) then
+                local n = paper:GetAttribute("Paper")
+                if Packets and Packets.VaultPaper and os.clock() - (Farm.paperSent[n] or 0) > 1 then
+                    Farm.paperSent[n] = os.clock()
+                    pcall(function() Packets.VaultPaper:send({ paper = n }) end)
+                end
+                collectNear(paper)
+            end
+            return
+        end
+
+        -- 2) keypad (code is entered automatically once all digits are known)
+        if not open then
+            setPhase("Keypad")
+            local kp = findKeypad()
+            local target = (kp and fPos(kp)) or (vault and fPos(vault))
+            if target and flyTo(target + Vector3.new(0, 2.5, 0), dt, 5) then
+                noclipOff()
+            elseif not target then
+                noclipOff()
+            end
+            return
+        end
+
+        -- 3) cash bundles
+        if S.FlyCash then
+            local cash, cashPos = nearest(CollectionService:GetTagged("VaultCash"))
+            if cash then
+                setPhase("Cash")
+                if flyTo(cashPos + Vector3.new(0, 1.5, 0), dt, 4) then
+                    collectNear(cash)
+                end
+                return
+            end
+        end
+
+        setPhase("Done")
+        noclipOff()
+    end)
+end
+
+end
+
 -- ═══ TABS ═══
 Window:AddGroup("Fight in a Town")
 local CombatTab = Window:AddTab("Combat",   "Combat")
@@ -1921,6 +2138,9 @@ slider(EspSec, "Max distance", "ESPMax", 50, 1000, 10)
 local VaultSec = VisTab:Section("Vault code", "Right")
 toggle(VaultSec, "Show code papers", "VaultESP", "Each paper gives one digit of the vault code.")
 toggle(VaultSec, "Auto take papers + enter code", "VaultAuto", "Walk near the papers, then near the bunker keypad.")
+toggle(VaultSec, "Vault farm (auto fly)", "VaultFly", "Flies to papers, the keypad, then collects cash. Noclip while flying.", function(v) if v then FarmStart() else FarmStop() end end)
+slider(VaultSec, "Fly speed", "FlySpeed", 20, 120, 1)
+toggle(VaultSec, "Collect cash after vault opens", "FlyCash")
 
 -- ═══ UNLOAD ═══
 local cleaned = false
@@ -1938,7 +2158,8 @@ local function cleanup()
     if FState.Movement.active then pcall(MoveStop) end
     S.Hitbox, S.Parkour, S.WallNoLoss, S.WallInf = false, false, false, false
     S.NoCooldowns, S.NoLandLock, S.LongSlide, S.NoFallRagdoll = false, false, false, false
-    S.ESP, S.VaultESP, S.VaultAuto = false, false, false
+    S.ESP, S.VaultESP, S.VaultAuto, S.VaultFly = false, false, false, false
+    pcall(FarmStop)
     pcall(CounterStop)
     pcall(hitboxReset)
     pcall(ParkourRestore)
