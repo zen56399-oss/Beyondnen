@@ -1,4 +1,4 @@
--- Burn Every Pixel v1.0.0 (Zentynal Hub)
+-- Burn Every Pixel v1.1.0 (Zentynal Hub)
 
 local PlaceId = 80334177393114
 
@@ -33,9 +33,12 @@ local Players = game:GetService("Players")
 local RS = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 local HttpService = game:GetService("HttpService")
+local UIS = game:GetService("UserInputService")
+local VIM = game:GetService("VirtualInputManager")
+local TS = game:GetService("TeleportService")
 local LP = Players.LocalPlayer
 
-local floor, sqrt, atan2, abs, max = math.floor, math.sqrt, math.atan2, math.abs, math.max
+local floor, sqrt, atan2, abs, max, min, random = math.floor, math.sqrt, math.atan2, math.abs, math.max, math.min, math.random
 
 local REMOTES = {
 	buyUpgrade = { path = "ReplicatedStorage.Overburn.Remotes.Call", kind = "InvokeServer", build = function(id, lvl) return "upgrade", id end },
@@ -113,12 +116,24 @@ local CFG = {
 	autoCodes = false, codesText = "",
 	autoChests = false, chestSel = allTrue(Config.CrateOrder, function(v) return v end),
 	autoNextWorld = false,
+	abilityDelay = 0.08, abilityPattern = "Ordered", abilitySpam = false, abilityBossOnly = false,
+	retargetIv = 2, bossDodgeRadius = 150, dodgeMode = "Back Off",
+	chaseDrops = false, dropRadius = 300, goblinRadius = 400,
+	hookEvents = false, hookWeather = true, hookBossSpawn = true,
+	goldBoost = false, sessionReport = false, reportIv = 300, statusNotify = false,
+	antiAfk = false, burnKey = "F6", panicKey = "F7",
 	webhookUrl = "", hookBoss = true, hookFigure = true, hookWorld = true, hookRebirth = true,
 	worldOverride = nil, -- nil = auto detect (was hardcoded to 1, which forced World 1 everywhere)
 }
 
 local status = {}
 local function setStatus(k, v) status[k] = v end
+local cfgHooks = {}
+local function setCfg(k, v)
+	CFG[k] = v
+	local h = cfgHooks[k]
+	if h then pcall(h, v) end
+end
 
 local function pathOf(inst)
 	local parts, cur = {}, inst
@@ -204,6 +219,7 @@ local function due(k, iv)
 end
 
 local statsTbl
+local castCount = 0
 local function findStats()
 	if not (debug and debug.getupvalues) then return nil end
 	local ok, ups = pcall(debug.getupvalues, Engine.setStats)
@@ -213,10 +229,127 @@ local function findStats()
 	end
 end
 
+-- Cooldown bypass works on three layers: stat definitions, runtime countdown
+-- tables, and the Engine.cast guard itself. Zeroing only stats.abilities[].cooldown
+-- leaves active timers and cast()'s internal cd check intact.
 local origFuel = setmetatable({}, { __mode = "k" })
 local origCd = setmetatable({}, { __mode = "k" })
+local CD_STAT_FIELDS = { "cooldown", "cd", "cooldownTime", "cdTime" }
+local CD_TIMER_FIELDS = { "left", "remaining", "timer", "t", "until", "endsAt", "endTime", "timeLeft" }
+local CD_STORE_HINTS = { "cd", "cds", "cooldown", "cooldowns", "timers", "cdTimers", "abilityCd", "abilityCds" }
+local abilitySet = allTrue(ABILITY_IDS, function(v) return v end)
+local cdStores = setmetatable({}, { __mode = "k" })
+local savedTimers = setmetatable({}, { __mode = "k" })
+local cdStoresDirty, lastStoreScan, zeroedTimers = true, -1e9, 0
+local origSetStats = Engine.setStats
+local origCast = Engine.cast
+local origInfo = Engine.info
+
+local function isAbilityKey(k) return abilitySet[k] == true end
+
+local function noteStore(t)
+	if type(t) ~= "table" or cdStores[t] then return end
+	local n = 0
+	for k, v in pairs(t) do
+		n += 1
+		if n > 256 then return end
+		if isAbilityKey(k) and (type(v) == "number" or type(v) == "table") then
+			cdStores[t] = true cdStoresDirty = true return
+		end
+		if type(v) == "table" and type(rawget(v, "left")) == "number" then
+			cdStores[t] = true cdStoresDirty = true return
+		end
+	end
+end
+
+local function upvalueTables(fn, seen)
+	if not (fn and debug and debug.getupvalues) then return end
+	local ok, ups = pcall(debug.getupvalues, fn)
+	if not ok or type(ups) ~= "table" then return end
+	for _, v in pairs(ups) do
+		if type(v) == "table" and not seen[v] then
+			seen[v] = true
+			noteStore(v)
+			for _, f in ipairs(CD_STORE_HINTS) do noteStore(rawget(v, f)) end
+		end
+	end
+end
+
+local function refreshCdStores()
+	if not cdStoresDirty and os.clock() - lastStoreScan < 1 then return end
+	lastStoreScan = os.clock()
+	cdStoresDirty = false
+	local seen = {}
+	local okI, info = pcall(origInfo)
+	if okI and type(info) == "table" then
+		for _, f in ipairs(CD_STORE_HINTS) do noteStore(rawget(info, f)) end
+	end
+	for _, f in ipairs(CD_STORE_HINTS) do noteStore(rawget(Engine, f)) end
+	for _, fn in ipairs({ origCast, origInfo, origSetStats }) do upvalueTables(fn, seen) end
+	if type(Engine._tenv) == "table" then
+		for _, f in ipairs(CD_STORE_HINTS) do noteStore(rawget(Engine._tenv, f)) end
+	end
+end
+
+local function zeroEntry(tbl, key, entry)
+	if type(entry) == "number" then
+		if entry > 0 then
+			local rec = savedTimers[tbl]
+			if not rec then rec = {} savedTimers[tbl] = rec end
+			if rec[key] == nil then rec[key] = { raw = entry } end
+			rawset(tbl, key, 0)
+			zeroedTimers += 1
+		end
+	elseif type(entry) == "table" then
+		for _, f in ipairs(CD_TIMER_FIELDS) do
+			local val = rawget(entry, f)
+			if type(val) == "number" and val > 0 then
+				local rec = savedTimers[entry]
+				if not rec then rec = {} savedTimers[entry] = rec end
+				local fr = rec[f]
+				if not fr then fr = {} rec[f] = fr end
+				if fr[key] == nil then fr[key] = val end
+				rawset(entry, f, 0)
+				zeroedTimers += 1
+			end
+		end
+	end
+end
+
+local function zeroCooldowns()
+	if not CFG.noCooldown then return end
+	refreshCdStores()
+	local n = 0
+	for t in pairs(cdStores) do
+		for k, v in pairs(t) do
+			n += 1
+			if n > 256 then return end
+			zeroEntry(t, k, v)
+		end
+	end
+end
+
+local function patchAbility(a)
+	if type(a) ~= "table" then return end
+	for _, f in ipairs(CD_STAT_FIELDS) do
+		local v = rawget(a, f)
+		if type(v) == "number" then
+			if CFG.noCooldown then
+				local store = origCd[a]
+				if not store then store = {} origCd[a] = store end
+				if store[f] == nil then store[f] = v end
+				a[f] = 0
+			else
+				local store = origCd[a]
+				if store and store[f] ~= nil then a[f] = store[f] end
+			end
+		end
+	end
+end
+
 local function patchStats(s)
 	if type(s) ~= "table" then return end
+	cdStoresDirty = true
 	if type(s.fuelUse) == "number" then
 		if CFG.infiniteFuel then
 			if origFuel[s] == nil then origFuel[s] = s.fuelUse end
@@ -227,18 +360,23 @@ local function patchStats(s)
 		end
 	end
 	if type(s.abilities) == "table" then
-		for _, a in pairs(s.abilities) do
-			if type(a) == "table" and type(a.cooldown) == "number" then
-				if CFG.noCooldown then
-					if origCd[a] == nil then origCd[a] = a.cooldown end
-					a.cooldown = 0
-				elseif origCd[a] ~= nil then
-					a.cooldown = origCd[a]
-					origCd[a] = nil
-				end
-			end
-		end
+		for _, a in pairs(s.abilities) do patchAbility(a) end
 	end
+	if type(s.cooldowns) == "table" then
+		for _, a in pairs(s.cooldowns) do patchAbility(a) end
+	end
+	if CFG.noCooldown then zeroCooldowns() end
+end
+
+local function applyCooldownMode()
+	if statsTbl then patchStats(statsTbl) end
+	if statsTbl then pcall(origSetStats, statsTbl) end
+	zeroCooldowns()
+	setStatus("cooldown", CFG.noCooldown and ("bypass: " .. zeroedTimers .. " timers zeroed") or "normal")
+end
+cfgHooks.noCooldown = applyCooldownMode
+cfgHooks.infiniteFuel = function()
+	if statsTbl then patchStats(statsTbl) pcall(origSetStats, statsTbl) end
 end
 
 local origCompute = Config.computeStats
@@ -251,13 +389,35 @@ local okWrap = pcall(function()
 end)
 if okWrap then onCleanup(function() Config.computeStats = origCompute end) end
 
-local origSetStats = Engine.setStats
 Engine.setStats = function(s, ...)
 	statsTbl = s
 	patchStats(s)
 	return origSetStats(s, ...)
 end
-onCleanup(function() Engine.setStats = origSetStats end)
+Engine.cast = function(id, ...)
+	if CFG.noCooldown then zeroCooldowns() end
+	local ok, res = pcall(origCast, id, ...)
+	if not ok then return false end
+	castCount += 1
+	if CFG.noCooldown then zeroCooldowns() end
+	return res == nil and true or res
+end
+Engine.info = function(...)
+	local ok, res = pcall(origInfo, ...)
+	if not ok then return nil end
+	if CFG.noCooldown and type(res) == "table" then
+		noteStore(rawget(res, "cooldowns"))
+		if type(res.cooldowns) == "table" then
+			for k, v in pairs(res.cooldowns) do zeroEntry(res.cooldowns, k, v) end
+		end
+	end
+	return res
+end
+onCleanup(function()
+	Engine.setStats = origSetStats
+	Engine.cast = origCast
+	Engine.info = origInfo
+end)
 statsTbl = findStats()
 
 local curWorld
@@ -416,20 +576,40 @@ local function makeSpecialScan(w, gx, gy)
 	end)
 end
 
-local target, scan
+local target, scan, lastTargetT = nil, nil, 0
 local function targetValid(w)
+	if target.kind and target.kind:sub(1, 5) == "Drop:" then return true end
 	if cellAt(target.x, target.y) == 0 then return false end
 	if target.inst and figDone[target.inst] then return false end
 	return true
 end
 
+local function eventPoints(container, out, name)
+	if type(container) ~= "table" then return end
+	if type(container.x) == "number" and type(container.y) == "number" then
+		out[#out + 1] = { x = container.x, y = container.y, kind = name }
+		return
+	end
+	local n = 0
+	for _, v in pairs(container) do
+		n += 1
+		if n > 32 then break end
+		if type(v) == "table" and type(v.x) == "number" and type(v.y) == "number" then
+			out[#out + 1] = { x = v.x, y = v.y, kind = name }
+		end
+	end
+end
+
 local function stepTarget(info, w)
-	-- Protect coins from goblins
+	-- Protect coins from goblins within radius
 	if CFG.protectCoins and Engine._events and Engine._events.gobs then
+		local r2 = CFG.goblinRadius ^ 2
 		for _, gob in pairs(Engine._events.gobs) do
-			if gob.x and gob.y then
-				target = { x = floor(gob.x / CELL), y = floor(gob.y / CELL), kind = "Goblin" }
-				return
+			if type(gob) == "table" and type(gob.x) == "number" and type(gob.y) == "number" then
+				if (gob.x - info.x) ^ 2 + (gob.y - info.y) ^ 2 <= r2 then
+					target = { x = floor(gob.x / CELL), y = floor(gob.y / CELL), kind = "Goblin" }
+					return
+				end
 			end
 		end
 	end
@@ -437,22 +617,42 @@ local function stepTarget(info, w)
 	-- Prioritize boss
 	if CFG.prioritizeBoss and Engine._events and Engine._events.boss_ then
 		local boss = Engine._events.boss_
-		target = { x = floor(boss.x / CELL), y = floor(boss.y / CELL), kind = "Boss" }
-		return
+		if type(boss.x) == "number" and type(boss.y) == "number" then
+			target = { x = floor(boss.x / CELL), y = floor(boss.y / CELL), kind = "Boss" }
+			return
+		end
 	end
 
 	-- World chests
 	if CFG.targetMode == "World Chests" and Engine._events and Engine._events.chestPop then
 		for _, chest in pairs(Engine._events.chestPop) do
-			if chest.x and chest.y then
+			if type(chest) == "table" and type(chest.x) == "number" and type(chest.y) == "number" then
 				target = { x = floor(chest.x / CELL), y = floor(chest.y / CELL), kind = "Chest" }
 				return
 			end
 		end
 	end
 
+	-- Generic nearest event drop / pickup with coordinates
+	if CFG.chaseDrops and Engine._events then
+		local pts = {}
+		for k, v in pairs(Engine._events) do eventPoints(v, pts, tostring(k)) end
+		local r2, bestD, best = CFG.dropRadius ^ 2, nil, nil
+		for _, p in ipairs(pts) do
+			local d = (p.x - info.x) ^ 2 + (p.y - info.y) ^ 2
+			if d <= r2 and (not bestD or d < bestD) then bestD, best = d, p end
+		end
+		if best then
+			target = { x = floor(best.x / CELL), y = floor(best.y / CELL), kind = "Drop:" .. best.kind }
+			return
+		end
+	end
+
 	if target and not targetValid(w) then target = nil end
-	if target then return end
+	if target and os.clock() - lastTargetT >= CFG.retargetIv then
+		target, scan = nil, nil
+		lastTargetT = os.clock()
+	elseif target then return end
 	local gx, gy = floor(info.x / CELL), floor(info.y / CELL)
 	if not scan then
 		local kind = CFG.targetMode
@@ -467,6 +667,7 @@ local function stepTarget(info, w)
 			local inst
 			if kind == "Figures" then local _, i = World.figure(w, x, y) inst = i end
 			target = { x = x, y = y, kind = kind, inst = inst }
+			lastTargetT = os.clock()
 		elseif kind ~= "All Pixels" and CFG.fallbackAll then
 			scan = { kind = "All Pixels", co = makeScan("All Pixels", w, gx, gy) }
 		end
@@ -516,10 +717,14 @@ local function stepMove(info, dt)
 	mypad.aim = atan2(dy, dx)
 
 	-- Dodge boss
-	if target.kind == "Boss" and CFG.dodgeBoss and dist < 150 then
+	if target.kind == "Boss" and CFG.dodgeBoss and CFG.dodgeMode ~= "Off" and dist < CFG.bossDodgeRadius then
 		local ux, uy = -dx / dist, -dy / dist
-		mypad.mx, mypad.my = ux, uy
-		setStatus("target", ("Dodging Boss! dist %.0f"):format(dist))
+		if CFG.dodgeMode == "Strafe" then
+			mypad.mx, mypad.my = -uy * strafeSign, ux * strafeSign
+		else
+			mypad.mx, mypad.my = ux, uy
+		end
+		setStatus("target", ("Dodging Boss (%s) dist %.0f"):format(CFG.dodgeMode, dist))
 		return
 	end
 
@@ -546,20 +751,58 @@ local function stepMove(info, dt)
 	mypad.mx, mypad.my = mx, my
 end
 
+local lastCastT, weatherActive = 0, false
+local function cdLeft(id, info)
+	if CFG.noCooldown then return 0 end
+	local cd = info.cooldowns and info.cooldowns[id]
+	if cd == nil then return 0 end
+	if type(cd) == "number" then return cd end
+	if type(cd) == "table" then
+		for _, f in ipairs(CD_TIMER_FIELDS) do
+			if type(cd[f]) == "number" then return cd[f] end
+		end
+		if type(cd.last) == "number" and type(cd.cooldown) == "number" then
+			return max(0, cd.cooldown - (os.clock() - cd.last))
+		end
+	end
+	return 0
+end
+
+local function abilityOrder()
+	local ids = {}
+	for _, id in ipairs(ABILITY_IDS) do
+		if CFG.abilities[id] then ids[#ids + 1] = id end
+	end
+	if CFG.abilityPattern == "Reverse" then
+		for i = 1, floor(#ids / 2) do ids[i], ids[#ids - i + 1] = ids[#ids - i + 1], ids[i] end
+	elseif CFG.abilityPattern == "Random" and #ids > 1 then
+		for i = #ids, 2, -1 do
+			local j = random(1, i)
+			ids[i], ids[j] = ids[j], ids[i]
+		end
+	end
+	return ids
+end
+
 local function stepAbilities(info)
 	if info.busy and info.busy > 0 then return end
+	if CFG.abilityBossOnly and not Engine.bossNow() then return end
 	if CFG.autoMove and target then
 		local d = sqrt(((target.x + 0.5) * CELL - info.x) ^ 2 + ((target.y + 0.5) * CELL - info.y) ^ 2)
 		if d > CFG.abilityRange then return end
 	end
-	for _, id in ipairs(ABILITY_IDS) do
-		if CFG.abilities[id] then
-			local cd = info.cooldowns[id]
-			if cd and cd.left <= 0 then
-				if Engine.cast(id) then return end
-			end
+	local delay = CFG.abilityDelay
+	if CFG.goldBoost and weatherActive then delay = min(delay, 0.04) end
+	if os.clock() - lastCastT < delay then return end
+	local casts = 0
+	for _, id in ipairs(abilityOrder()) do
+		if cdLeft(id, info) <= 0 and Engine.cast(id) then
+			lastCastT = os.clock()
+			casts += 1
+			if not CFG.abilitySpam or casts >= 4 then break end
 		end
 	end
+	if casts > 0 then setStatus("abilities", ("cast %d (%s)"):format(casts, CFG.abilityPattern)) end
 end
 
 local buyTry = {}
@@ -727,6 +970,167 @@ local function stepWatchers(info)
 	end
 end
 
+-- Event / weather watchers + generic Engine.on wrapping ------------------
+local eventSeen = {}
+local lastEventHook = -1e9
+local function hookOnce(key, title, desc, color)
+	if not CFG.hookEvents then return end
+	if eventSeen[key] or os.clock() - lastEventHook < 5 then return end
+	eventSeen[key] = true
+	lastEventHook = os.clock()
+	hook(title, desc, color)
+end
+
+local function stepEvents()
+	if not (CFG.hookEvents or CFG.goldBoost) or type(Engine._events) ~= "table" then
+		weatherActive = false
+		return
+	end
+	local activeLabel = ""
+	for k, v in pairs(Engine._events) do
+		local name = tostring(k):lower()
+		if name:find("weather") or name:find("rain") or name:find("storm") or name:find("gold") then
+			local active = v ~= nil and v ~= false
+			if type(v) == "table" then active = v.active ~= false and v.now ~= false end
+			if active then
+				weatherActive = true
+				activeLabel = activeLabel .. tostring(k) .. (type(v) == "string" and (":" .. v) or "") .. " "
+			end
+			local ek = "weather:" .. tostring(k)
+			if active and not eventSeen[ek] and CFG.hookWeather then
+				eventSeen[ek] = true
+				hook("Weather Event", ("%s = %s"):format(tostring(k), ser(v)), 0x3498DB)
+			elseif not active then
+				eventSeen[ek] = nil
+			end
+		elseif name:find("boss") and CFG.hookBossSpawn then
+			hookOnce("bossspawn:" .. tostring(v), "Boss Spawned", "Boss event active.", 0xED4245)
+		elseif (name:find("rift") or name:find("chest")) and CFG.hookEvents then
+			hookOnce("ev:" .. tostring(k), "World Event", tostring(k) .. " = " .. ser(v), 0x9B59B6)
+		end
+	end
+	setStatus("weather", weatherActive and activeLabel or "clear")
+end
+
+local ourEventHooks, prevEventHooks = {}, {}
+local function ensureEventHooks()
+	if type(Engine.on) ~= "table" then return end
+	for name, fn in pairs(Engine.on) do
+		local n = tostring(name)
+		if type(fn) == "function" and n ~= "discovery" and type(ourEventHooks[n]) ~= "function" then
+			prevEventHooks[n] = fn
+			ourEventHooks[n] = function(...)
+				local args = table.pack(...)
+				pcall(fn, ...)
+				if not CFG.hookEvents or os.clock() - lastEventHook < 3 then return end
+				local low = n:lower()
+				if low:find("discovery") then return end
+				if (low:find("weather") or low:find("rain") or low:find("storm")) and not CFG.hookWeather then return end
+				if low:find("boss") and not CFG.hookBossSpawn then return end
+				lastEventHook = os.clock()
+				local desc = {}
+				for i = 1, min(args.n, 4) do desc[#desc + 1] = ser(args[i]) end
+				hook("Event: " .. n, table.concat(desc, ", "), 0x5865F2)
+			end
+			Engine.on[n] = ourEventHooks[n]
+		end
+	end
+end
+onCleanup(function()
+	if type(Engine.on) == "table" then
+		for name, ours in pairs(ourEventHooks) do
+			if Engine.on[name] == ours then Engine.on[name] = prevEventHooks[name] end
+		end
+	end
+end)
+
+-- Session telemetry ------------------------------------------------------
+local startTime = os.clock()
+local lastBurnSample, lastBurned, burnRate = 0, 0, 0
+local function formatTime(sec)
+	return ("%02d:%02d:%02d"):format(floor(sec / 3600), floor(sec / 60) % 60, floor(sec) % 60)
+end
+local function statusText()
+	local parts = {}
+	for k, v in pairs(status) do parts[#parts + 1] = k .. ": " .. tostring(v) end
+	table.sort(parts)
+	return ("%s | uptime %s | %.1f px/s | casts %d | cooldown %s"):format(
+		table.concat(parts, " | "), formatTime(os.clock() - startTime), burnRate, castCount,
+		CFG.noCooldown and "BYPASS" or "NORMAL")
+end
+local function stepTelemetry(info)
+	local now = os.clock()
+	if now - lastBurnSample >= 2 then
+		burnRate = max(0, (info.burned or 0) - lastBurned) / max(0.1, now - lastBurnSample)
+		lastBurnSample, lastBurned = now, info.burned or 0
+	end
+	if CFG.sessionReport and due("report", CFG.reportIv) then
+		local msg = ("Uptime %s | World %s | Burned %s/%s (%.1f/s) | Coins %s | Rebirths %d | Casts %d | CD %s"):format(
+			formatTime(now - startTime), tostring(curWorld or "?"), tostring(info.burned or 0),
+			tostring(info.total or 0), burnRate, slot and Config.short(slot.coins) or "?",
+			slot and slot.rebirths or 0, castCount, CFG.noCooldown and "OFF" or "ON")
+		hook("Session Report", msg, 0x2ECC71)
+		setStatus("report", "sent")
+	end
+end
+
+-- Keybinds, anti-AFK, panic ----------------------------------------------
+local keyConns = {}
+local function keyCode(name)
+	local ok, code = pcall(function() return Enum.KeyCode[tostring(name):upper()] end)
+	return ok and code or nil
+end
+local function stopAll()
+	setCfg("autoBurn", false)
+	setCfg("autoMove", false)
+	setCfg("autoAbilities", false)
+	releaseAll()
+	target, scan = nil, nil
+end
+local function panic()
+	stopAll()
+	if G_ENV.BEP_CLEANUP then pcall(G_ENV.BEP_CLEANUP) end
+	notify("Panic", "All actions stopped, hooks restored.", 5)
+end
+local function refreshKeybinds()
+	for _, c in ipairs(keyConns) do c:Disconnect() end
+	table.clear(keyConns)
+	local bk, pk = keyCode(CFG.burnKey), keyCode(CFG.panicKey)
+	if UIS and bk then
+		keyConns[#keyConns + 1] = UIS.InputBegan:Connect(function(input, gp)
+			if gp or input.KeyCode ~= bk then return end
+			setCfg("autoBurn", not CFG.autoBurn)
+			notify("Keybind", "Auto Burn " .. (CFG.autoBurn and "ON" or "OFF"), 2)
+		end)
+	end
+	if UIS and pk then
+		keyConns[#keyConns + 1] = UIS.InputBegan:Connect(function(input, gp)
+			if gp or input.KeyCode ~= pk then return end
+			panic()
+		end)
+	end
+end
+cfgHooks.burnKey, cfgHooks.panicKey = refreshKeybinds, refreshKeybinds
+onCleanup(function() for _, c in ipairs(keyConns) do c:Disconnect() end end)
+
+local lastAfk = os.clock()
+local function stepAfk()
+	if not CFG.antiAfk then return end
+	local now = os.clock()
+	if now - lastAfk < 45 then return end
+	lastAfk = now
+	local ok = pcall(function()
+		VIM:SendKeyEvent(true, Enum.KeyCode.W, false, game)
+		task.wait(0.05)
+		VIM:SendKeyEvent(false, Enum.KeyCode.W, false, game)
+	end)
+	if not ok then
+		local px, py = mypad.mx, mypad.my
+		mypad.mx, mypad.my = 0.2, 0
+		task.delay(0.1, function() if padSet then mypad.mx, mypad.my = px, py end end)
+	end
+end
+
 local slowAcc = 0
 local applied = { tbl = nil, sig = nil }
 local conn = RunService.Heartbeat:Connect(function(dt)
@@ -737,19 +1141,26 @@ local conn = RunService.Heartbeat:Connect(function(dt)
 		return
 	end
 	local raw = Engine.info()
+	if type(raw) ~= "table" then return end
 	local info = { x = raw.x, y = raw.y, burned = raw.burned, total = raw.total, busy = raw.busy, cooldowns = raw.cooldowns }
 
-	if CFG.autoBurn then Engine.setTouchFire(true) burnHeld = true
+	if CFG.noCooldown then zeroCooldowns() end
+	if CFG.autoBurn or (CFG.goldBoost and weatherActive) then Engine.setTouchFire(true) burnHeld = true
 	elseif burnHeld then Engine.setTouchFire(false) burnHeld = false end
 
 	if CFG.autoMove then stepMove(info, dt)
 	elseif padSet then Engine.touch = prevPad padSet = false target, scan = nil, nil end
 
 	slowAcc += dt
-	if CFG.autoAbilities and due("abil", 0.25) then stepAbilities(info) end
+	if CFG.autoAbilities then stepAbilities(info) end
 	if slowAcc >= 1 then
 		slowAcc = 0
 		ensureHooks()
+		pcall(ensureEventHooks)
+		pcall(stepEvents)
+		stepTelemetry(info)
+		stepAfk()
+		if CFG.statusNotify and due("statusnotify", 60) then notify("Status", statusText(), 6) end
 		if due("slot", 20) or not slot then slot = findSlot() or slot end
 		local function fullStats(t)
 			if type(t) ~= "table" then return false end
@@ -845,78 +1256,101 @@ local tFarm     = Window:AddTab("Farm",     "Farm")
 local tUpgrades = Window:AddTab("Upgrades", "Progression")
 local tRewards  = Window:AddTab("Rewards",  "Loot")
 local tMisc     = Window:AddTab("Misc",     "Misc")
+local tStats    = Window:AddTab("Stats",    "Stats")
 
 -- Farm ------------------------------------------------------------------
 local bf = tFarm:Section("Auto Farm", "Left")
 bf:Toggle({ Text = "Auto Burn", Default = false, Description = "Holds the flamethrower on",
-	Callback = function(v) CFG.autoBurn = v end })
+	Callback = function(v) setCfg("autoBurn", v) end })
 bf:Toggle({ Text = "Auto Move to Pixels", Default = false, Description = "Walks to the nearest target that matches Pixel Target",
-	Callback = function(v) CFG.autoMove = v end })
+	Callback = function(v) setCfg("autoMove", v) end })
 bf:Toggle({ Text = "Infinite Fuel", Default = false,
-	Callback = function(v) CFG.infiniteFuel = v end })
+	Callback = function(v) setCfg("infiniteFuel", v) end })
 bf:Dropdown({ Text = "Pixel Target", Options = { "All Pixels", "Figures", "Special Pixels", "World Chests" }, Default = "All Pixels",
-	Callback = function(v) CFG.targetMode = v target, scan = nil, nil end })
+	Callback = function(v) setCfg("targetMode", v) target, scan = nil, nil end })
 bf:Toggle({ Text = "Fallback to All Pixels", Default = true, Description = "Burns any pixel when nothing of the chosen target is in range",
-	Callback = function(v) CFG.fallbackAll = v end })
+	Callback = function(v) setCfg("fallbackAll", v) end })
 multiPick(bf, "Special Pixel Kinds", CFG.specialKinds, specialOpts)
 bf:Slider({ Text = "Scan Radius (cells)", Min = 20, Max = 400, Default = CFG.scanRadius, Increment = 5, Format = "%d",
-	Callback = function(v) CFG.scanRadius = v target, scan = nil, nil end })
+	Callback = function(v) setCfg("scanRadius", v) target, scan = nil, nil end })
+bf:Slider({ Text = "Retarget Interval (sec)", Min = 0.5, Max = 10, Default = CFG.retargetIv, Increment = 0.5, Format = "%.1f",
+	Callback = function(v) setCfg("retargetIv", v) end })
 bf:Dropdown({ Text = "World Override", Options = worldNames, Default = "Auto",
-	Callback = function(v) CFG.worldOverride = worldByName[v] target, scan = nil, nil resetWorldState() end })
+	Callback = function(v) setCfg("worldOverride", worldByName[v]) target, scan = nil, nil resetWorldState() end })
 
 local ev = tFarm:Section("Events", "Right")
 ev:Toggle({ Text = "Prioritize Boss", Default = true,
-	Callback = function(v) CFG.prioritizeBoss = v end })
-ev:Toggle({ Text = "Dodge Boss Attacks", Default = true, Description = "Backs off when the boss is close",
-	Callback = function(v) CFG.dodgeBoss = v end })
+	Callback = function(v) setCfg("prioritizeBoss", v) end })
+ev:Toggle({ Text = "Dodge Boss Attacks", Default = true,
+	Callback = function(v) setCfg("dodgeBoss", v) end })
+ev:Slider({ Text = "Boss Dodge Radius (px)", Min = 50, Max = 500, Default = CFG.bossDodgeRadius, Increment = 10, Format = "%d",
+	Callback = function(v) setCfg("bossDodgeRadius", v) end })
+ev:Dropdown({ Text = "Boss Dodge Mode", Options = { "Back Off", "Strafe", "Off" }, Default = CFG.dodgeMode,
+	Callback = function(v) setCfg("dodgeMode", v) end })
 ev:Toggle({ Text = "Protect Coins from Goblins", Default = true,
-	Callback = function(v) CFG.protectCoins = v end })
+	Callback = function(v) setCfg("protectCoins", v) end })
+ev:Slider({ Text = "Goblin Priority Radius (px)", Min = 100, Max = 1000, Default = CFG.goblinRadius, Increment = 50, Format = "%d",
+	Callback = function(v) setCfg("goblinRadius", v) end })
+ev:Toggle({ Text = "Auto Chase Event Drops", Default = false, Description = "Targets nearby coordinate events (coins, drops, pickups)",
+	Callback = function(v) setCfg("chaseDrops", v) end })
+ev:Slider({ Text = "Event Drop Radius (px)", Min = 50, Max = 800, Default = CFG.dropRadius, Increment = 50, Format = "%d",
+	Callback = function(v) setCfg("dropRadius", v) end })
 
 local ab = tFarm:Section("Abilities", "Right")
 ab:Toggle({ Text = "Auto Use Abilities", Default = false,
-	Callback = function(v) CFG.autoAbilities = v end })
+	Callback = function(v) setCfg("autoAbilities", v) end })
 multiPick(ab, "Abilities", CFG.abilities, abilityOpts)
-ab:Toggle({ Text = "No Ability Cooldown", Default = false,
-	Callback = function(v) CFG.noCooldown = v end })
+ab:Toggle({ Text = "No Ability Cooldown", Default = false, Description = "Clears stat cooldowns and live Engine timers on every cast",
+	Callback = function(v) setCfg("noCooldown", v) end })
+ab:Slider({ Text = "Cast Delay (sec)", Min = 0.02, Max = 1, Default = CFG.abilityDelay, Increment = 0.02, Format = "%.2f",
+	Callback = function(v) setCfg("abilityDelay", v) end })
+ab:Dropdown({ Text = "Cast Pattern", Options = { "Ordered", "Reverse", "Random" }, Default = CFG.abilityPattern,
+	Callback = function(v) setCfg("abilityPattern", v) end })
+ab:Toggle({ Text = "Cast All Ready (max 4/tick)", Default = false,
+	Callback = function(v) setCfg("abilitySpam", v) end })
+ab:Toggle({ Text = "Only Cast During Boss", Default = false,
+	Callback = function(v) setCfg("abilityBossOnly", v) end })
 ab:Slider({ Text = "Cast Range (px, with Auto Move)", Min = 50, Max = 1000, Default = CFG.abilityRange, Increment = 10, Format = "%d",
-	Callback = function(v) CFG.abilityRange = v end })
+	Callback = function(v) setCfg("abilityRange", v) end })
 
 -- Upgrades --------------------------------------------------------------
 local up = tUpgrades:Section("Upgrades", "Left")
 up:Toggle({ Text = "Auto Upgrade", Default = false, Description = "Buys the cheapest selected upgrade",
-	Callback = function(v) CFG.autoUpgrade = v end })
+	Callback = function(v) setCfg("autoUpgrade", v) end })
 up:Toggle({ Text = "Prioritize Greed", Default = true,
-	Callback = function(v) CFG.prioritizeGreed = v end })
+	Callback = function(v) setCfg("prioritizeGreed", v) end })
 multiPick(up, "Upgrades", CFG.upgradeSel, upgradeOpts)
 up:TextBox({ Text = "Keep Coins Reserve", Placeholder = "0", Default = "",
-	Callback = function(text) CFG.coinReserve = tonumber(text) or 0 end })
+	Callback = function(text) setCfg("coinReserve", tonumber(text) or 0) end })
 
 local rb = tUpgrades:Section("Rebirth", "Right")
 rb:Toggle({ Text = "Auto Rebirth", Default = false,
-	Callback = function(v) CFG.autoRebirth = v end })
+	Callback = function(v) setCfg("autoRebirth", v) end })
 rb:Toggle({ Text = "Auto Rebirth Upgrades", Default = false,
-	Callback = function(v) CFG.autoRebirthUps = v end })
+	Callback = function(v) setCfg("autoRebirthUps", v) end })
 multiPick(rb, "Rebirth Upgrades", CFG.rbSel, rbOpts)
 
 -- Rewards ---------------------------------------------------------------
 local rw = tRewards:Section("Rewards", "Left")
-rw:Toggle({ Text = "Auto Claim Daily Gift", Default = false, Callback = function(v) CFG.autoDaily = v end })
-rw:Toggle({ Text = "Auto Free Spin", Default = false, Callback = function(v) CFG.autoSpin = v end })
-rw:Toggle({ Text = "Auto Claim Figure Book", Default = false, Callback = function(v) CFG.autoBook = v end })
-rw:Toggle({ Text = "Auto Claim Like Rewards", Default = false, Callback = function(v) CFG.autoLikes = v end })
-rw:Toggle({ Text = "Auto Claim Community Gift", Default = false, Callback = function(v) CFG.autoCommunity = v end })
-rw:Toggle({ Text = "Auto Claim Daily Quests", Default = false, Callback = function(v) CFG.autoQuests = v end })
+rw:Toggle({ Text = "Auto Claim Daily Gift", Default = false, Callback = function(v) setCfg("autoDaily", v) end })
+rw:Toggle({ Text = "Auto Free Spin", Default = false, Callback = function(v) setCfg("autoSpin", v) end })
+rw:Toggle({ Text = "Auto Claim Figure Book", Default = false, Callback = function(v) setCfg("autoBook", v) end })
+rw:Toggle({ Text = "Auto Claim Like Rewards", Default = false, Callback = function(v) setCfg("autoLikes", v) end })
+rw:Toggle({ Text = "Auto Claim Community Gift", Default = false, Callback = function(v) setCfg("autoCommunity", v) end })
+rw:Toggle({ Text = "Auto Claim Daily Quests", Default = false, Callback = function(v) setCfg("autoQuests", v) end })
+rw:Toggle({ Text = "Boost Farm During Weather", Default = false, Description = "Holds burn and speeds casts while a weather event is active",
+	Callback = function(v) setCfg("goldBoost", v) end })
 
 local cw = tRewards:Section("Chests & Worlds", "Right")
-cw:Toggle({ Text = "Auto Open Chests", Default = false, Callback = function(v) CFG.autoChests = v end })
+cw:Toggle({ Text = "Auto Open Chests", Default = false, Callback = function(v) setCfg("autoChests", v) end })
 multiPick(cw, "Chest Types", CFG.chestSel, chestOpts)
 cw:Toggle({ Text = "Auto Enter Next World", Default = false, Description = "Moves on when the world hits 100%",
-	Callback = function(v) CFG.autoNextWorld = v end })
+	Callback = function(v) setCfg("autoNextWorld", v) end })
 
 local cd = tRewards:Section("Codes", "Right")
-cd:Toggle({ Text = "Auto Redeem Codes", Default = false, Callback = function(v) CFG.autoCodes = v end })
+cd:Toggle({ Text = "Auto Redeem Codes", Default = false, Callback = function(v) setCfg("autoCodes", v) end })
 cd:TextBox({ Text = "Codes", Placeholder = "CODE1, CODE2 ...", Default = "",
-	Callback = function(text) CFG.codesText = tostring(text or "") end })
+	Callback = function(text) setCfg("codesText", tostring(text or "")) end })
 cd:Button({ Text = "Redeem Entered Codes", Callback = function()
 	redeemEntered()
 	notify("Codes", "Sending entered codes.", 3)
@@ -925,20 +1359,26 @@ end })
 -- Misc ------------------------------------------------------------------
 local wh = tMisc:Section("Webhook", "Left")
 wh:TextBox({ Text = "Webhook URL", Placeholder = "https://discord.com/api/webhooks/...", Default = "",
-	Callback = function(text) CFG.webhookUrl = tostring(text or ""):match("^%s*(.-)%s*$") end })
+	Callback = function(text) setCfg("webhookUrl", tostring(text or ""):match("^%s*(.-)%s*$")) end })
 if type(getclipboard) == "function" then
 	wh:Button({ Text = "Paste URL From Clipboard", Callback = function()
 		local ok, clip = pcall(getclipboard)
 		if ok then
-			CFG.webhookUrl = tostring(clip):match("^%s*(.-)%s*$")
+			setCfg("webhookUrl", tostring(clip):match("^%s*(.-)%s*$"))
 			notify("Webhook", CFG.webhookUrl:find("discord") and "URL pasted." or "Clipboard is not a Discord webhook URL.", 3)
 		end
 	end })
 end
-wh:Toggle({ Text = "Boss Ended", Default = true, Callback = function(v) CFG.hookBoss = v end })
-wh:Toggle({ Text = "Figure Discovered", Default = true, Callback = function(v) CFG.hookFigure = v end })
-wh:Toggle({ Text = "World Completed", Default = true, Callback = function(v) CFG.hookWorld = v end })
-wh:Toggle({ Text = "Rebirth Completed", Default = true, Callback = function(v) CFG.hookRebirth = v end })
+wh:Toggle({ Text = "Boss Ended", Default = true, Callback = function(v) setCfg("hookBoss", v) end })
+wh:Toggle({ Text = "Figure Discovered", Default = true, Callback = function(v) setCfg("hookFigure", v) end })
+wh:Toggle({ Text = "World Completed", Default = true, Callback = function(v) setCfg("hookWorld", v) end })
+wh:Toggle({ Text = "Rebirth Completed", Default = true, Callback = function(v) setCfg("hookRebirth", v) end })
+wh:Toggle({ Text = "Event & Weather Alerts", Default = false, Callback = function(v) setCfg("hookEvents", v) end })
+wh:Toggle({ Text = "Weather Alerts", Default = true, Callback = function(v) setCfg("hookWeather", v) end })
+wh:Toggle({ Text = "Boss Spawn Alerts", Default = true, Callback = function(v) setCfg("hookBossSpawn", v) end })
+wh:Toggle({ Text = "Periodic Session Report", Default = false, Callback = function(v) setCfg("sessionReport", v) end })
+wh:Slider({ Text = "Report Interval (sec)", Min = 60, Max = 900, Default = CFG.reportIv, Increment = 60, Format = "%d",
+	Callback = function(v) setCfg("reportIv", v) end })
 wh:Button({ Text = "Send Test Message", Callback = function()
 	local ok, res = sendWebhook("Test", "Burn Every Pixel webhook test from " .. LP.Name, 0x5865F2)
 	notify("Webhook", ok and ("Sent (" .. tostring(res) .. ")") or tostring(res), 4)
@@ -949,5 +1389,36 @@ wd:Button({ Text = "Re-detect World", Callback = function()
 	curWorld = nil lastDetect = -1e9 resetWorldState() target, scan = nil, nil
 	notify("World", "Re-detecting world.", 3)
 end })
+wd:Button({ Text = "Rejoin Server", Callback = function()
+	task.spawn(function() pcall(function() TS:Teleport(PlaceId, LP) end) end)
+end })
 
+-- Stats / Controls ------------------------------------------------------
+local st = tStats:Section("Session", "Left")
+st:Button({ Text = "Dump Status", Callback = function()
+	local text = statusText()
+	notify("Status", text, 8)
+	print("[BEP]", text)
+end })
+st:Toggle({ Text = "Periodic Status Notify", Default = false,
+	Callback = function(v) setCfg("statusNotify", v) end })
+st:Button({ Text = "Stop All Actions", Callback = function()
+	stopAll()
+	notify("Controls", "Actions stopped. Hooks stay live.", 3)
+end })
+st:Button({ Text = "Panic / Unload", Callback = panic })
+
+local ctl = tStats:Section("Controls", "Right")
+ctl:TextBox({ Text = "Auto Burn Key", Placeholder = "F6", Default = CFG.burnKey,
+	Callback = function(text) setCfg("burnKey", tostring(text or ""):match("^%s*(.-)%s*$")) end })
+ctl:TextBox({ Text = "Panic Key", Placeholder = "F7", Default = CFG.panicKey,
+	Callback = function(text) setCfg("panicKey", tostring(text or ""):match("^%s*(.-)%s*$")) end })
+ctl:Toggle({ Text = "Anti-AFK Nudge", Default = false, Description = "Sends a W tap every 45 seconds",
+	Callback = function(v) setCfg("antiAfk", v) end })
+ctl:Button({ Text = "Sync Keybinds Now", Callback = function()
+	refreshKeybinds()
+	notify("Keybinds", ("Burn: %s | Panic: %s"):format(CFG.burnKey, CFG.panicKey), 3)
+end })
+
+refreshKeybinds()
 Hub.AddSettings(Window)
