@@ -1592,31 +1592,437 @@ t3[#t3 + 1] = Workspace:GetPropertyChangedSignal("FallenPartsDestroyHeight"):Con
 	Workspace.FallenPartsDestroyHeight = (0/0)
 end)
 
-if not isfolder("Obsidian") then
-	TextLabel.Text = "Creating 'Obsidian'"
-	makefolder("Obsidian")
-end
-
-if not isfile("Obsidian/Library.lua") then
-	TextLabel.Text = "Downloading 'Library.lua'"
-	writefile("Obsidian/Library.lua", game:HttpGet("https://raw.githubusercontent.com/deividcomsono/Obsidian/refs/heads/main/Library.lua"))
-end
-
-if not isfile("Obsidian/ThemeManager.lua") then
-	TextLabel.Text = "Downloading 'ThemeManager.lua'"
-	writefile("Obsidian/ThemeManager.lua", game:HttpGet("https://raw.githubusercontent.com/deividcomsono/Obsidian/refs/heads/main/addons/ThemeManager.lua"))
-end
-
-if not isfile("Obsidian/SaveManager.lua") then
-	TextLabel.Text = "Downloading 'SaveManager.lua'"
-	writefile("Obsidian/SaveManager.lua", game:HttpGet("https://raw.githubusercontent.com/deividcomsono/Obsidian/refs/heads/main/addons/SaveManager.lua"))
-end
-
 TextLabel.Text = "Loading UI"
+local v371, v372, v373 = (function()
+-- Zentynal adapter: exposes the Obsidian-style API this script was written for, built on ZentynalLib.
+local ZLib = loadstring(game:HttpGet("https://raw.githubusercontent.com/HopeThisWorkPpp/Beyond-nen/main/ZentynalLib.lua"))()
+local UIS = game:GetService("UserInputService")
+local HttpService = game:GetService("HttpService")
 
-local v371 = loadfile("Obsidian/Library.lua")()
-local v372 = loadfile("Obsidian/ThemeManager.lua")()
-local v373 = loadfile("Obsidian/SaveManager.lua")()
+local O = { Options = {}, Toggles = {}, Labels = {}, KeybindFrame = { Visible = false }, ShowCustomCursor = true }
+local Window
+
+local function fire(w, ...)
+	for _, f in ipairs(w._cbs) do task.spawn(f, ...) end
+end
+
+local function toKey(v)
+	if typeof(v) == "EnumItem" then return v end
+	if type(v) == "string" then
+		local ok, k = pcall(function() return Enum.KeyCode[v] end)
+		if ok then return k end
+	end
+	return nil
+end
+
+local function copyDict(t)
+	local r = {}
+	if type(t) == "table" then for k, v in pairs(t) do r[k] = v end end
+	return r
+end
+
+-- widget base --------------------------------------------------------------
+local W = {}
+W.__index = W
+function W:OnChanged(fn) table.insert(self._cbs, fn) return self end
+function W:SetVisible(b)
+	self.Visible = b
+	local i = self._ctrl and self._ctrl.Instance
+	if i then pcall(function() i.Visible = b end) end
+end
+function W:SetDisabled(b) self.Disabled = b and true or false end
+function W:SetText(t)
+	self.Text = t
+	local c = self._ctrl
+	if c and c.SetText then pcall(c.SetText, c, t) end
+end
+function W:AddKeyPicker(idx, o) self._sec:_keypicker(idx, o or {}, self) return self end
+function W:AddColorPicker(idx, o) self._sec:_color(idx, o or {}) return self end
+
+local function newW(sec, kind, idx, o)
+	return setmetatable({ _sec = sec, _cbs = {}, Type = kind, Idx = idx, Text = o.Text, Visible = true }, W)
+end
+
+-- section (groupbox) -------------------------------------------------------
+local Sec = {}
+Sec.__index = Sec
+
+function Sec:AddToggle(idx, o)
+	o = o or {}
+	local w = newW(self, "Toggle", idx, o)
+	w.Value = o.Default == true
+	local c = self._s:Toggle({ Text = tostring(o.Text or idx), Description = o.Tooltip and tostring(o.Tooltip) or nil, Default = w.Value, Callback = function(v)
+		w.Value = v and true or false
+		if o.Callback then o.Callback(w.Value) end
+		fire(w, w.Value)
+	end })
+	w._ctrl = c
+	function w:SetValue(v)
+		v = v and true or false
+		if self.Value == v then return end
+		self.Value = v
+		c:Set(v)
+	end
+	if o.Visible == false then w:SetVisible(false) end
+	if idx then O.Toggles[idx] = w end
+	return w
+end
+
+function Sec:AddSlider(idx, o)
+	o = o or {}
+	local w = newW(self, "Slider", idx, o)
+	local r = tonumber(o.Rounding) or 0
+	local fmt = (r == 0) and "%d" or ("%." .. r .. "f")
+	fmt = tostring(o.Prefix or ""):gsub("%%", "%%%%") .. fmt .. tostring(o.Suffix or ""):gsub("%%", "%%%%")
+	local mn, mx = tonumber(o.Min) or 0, tonumber(o.Max) or 100
+	w.Min, w.Max, w.Rounding = mn, mx, r
+	w.Value = math.clamp(tonumber(o.Default) or mn, mn, mx)
+	local c = self._s:Slider({ Text = tostring(o.Text or idx), Min = mn, Max = mx, Default = w.Value, Increment = (r == 0) and 1 or (10 ^ -r), Format = fmt, Callback = function(v)
+		w.Value = v
+		if o.Callback then o.Callback(v) end
+		fire(w, v)
+	end })
+	w._ctrl = c
+	function w:SetValue(v) c:Set(tonumber(v) or self.Value) end
+	function w:SetMin(v) self.Min = v end
+	function w:SetMax(v) self.Max = v end
+	if idx then O.Options[idx] = w end
+	return w
+end
+
+function Sec:AddDropdown(idx, o)
+	o = o or {}
+	local w = newW(self, "Dropdown", idx, o)
+	local vals = {}
+	for _, v in ipairs(o.Values or {}) do vals[#vals + 1] = v end
+	local multi = o.Multi == true
+	w.Values, w.Multi = vals, multi
+	local def
+	if multi then
+		def = {}
+		if type(o.Default) == "table" then
+			for k, v in pairs(o.Default) do
+				if type(v) == "string" then def[#def + 1] = v
+				elseif type(v) == "number" and type(k) == "number" then if vals[v] ~= nil then def[#def + 1] = vals[v] end
+				elseif v == true then def[#def + 1] = k end
+			end
+		end
+		w.Value = {}
+		for _, v in ipairs(def) do w.Value[v] = true end
+	else
+		def = o.Default
+		if type(def) == "number" then def = vals[def] end
+		if def == nil then def = vals[1] end
+		w.Value = def
+	end
+	local c = self._s:Dropdown({ Text = tostring(o.Text or idx), Options = vals, Multi = multi, Default = def, Callback = function(a, b)
+		if multi then w.Value = copyDict(b) else w.Value = a end
+		if o.Callback then o.Callback(w.Value) end
+		fire(w, w.Value)
+	end })
+	w._ctrl = c
+	function w:SetValue(v)
+		if multi then
+			local d = {}
+			if type(v) == "table" then
+				for k, x in pairs(v) do
+					if type(k) == "number" then d[x] = true elseif x then d[k] = true end
+				end
+			end
+			w.Value = d
+		else
+			w.Value = v
+		end
+		c:Set(v)
+	end
+	function w:SetValues(list)
+		local nl = {}
+		for _, v in ipairs(list or {}) do nl[#nl + 1] = v end
+		self.Values = nl
+		pcall(c.SetOptions, c, nl, true)
+		if not multi then local ok, g = pcall(c.Get) if ok then self.Value = g end end
+	end
+	if idx then O.Options[idx] = w end
+	return w
+end
+
+function Sec:AddButton(a, b)
+	local o = a
+	if type(a) ~= "table" then o = { Text = a, Func = b } end
+	local fn = o.Func or o.Callback
+	local c = self._s:Button({ Text = tostring(o.Text or "Button"), Callback = function()
+		if fn then fn() end
+	end })
+	local w = newW(self, "Button", nil, o)
+	w._ctrl = c
+	return w
+end
+function W:AddButton(a, b) return self._sec:AddButton(a, b) end
+
+function Sec:AddDivider() self._s:Divider() end
+function Sec:AddLabel(a, b)
+	local text, idx
+	if type(a) == "table" then text = a.Text
+	elseif type(b) == "table" then idx, text = a, b.Text
+	else text = a end
+	local w = newW(self, "Label", idx, { Text = text })
+	local c = self._s:Label(tostring(text or ""))
+	w._ctrl = c
+	function w:SetText(t) self.Text = t c:Set(tostring(t)) end
+	if idx then O.Labels[idx] = w end
+	return w
+end
+
+function Sec:AddInput(idx, o)
+	o = o or {}
+	local w = newW(self, "Input", idx, o)
+	w.Value = tostring(o.Default or "")
+	local c = self._s:TextBox({ Text = tostring(o.Text or idx), Default = w.Value, Placeholder = o.Placeholder, Callback = function(t)
+		w.Value = t
+		if o.Callback then o.Callback(t) end
+		fire(w, t)
+	end })
+	w._ctrl = c
+	function w:SetValue(v) self.Value = tostring(v) c:Set(self.Value) end
+	if idx then O.Options[idx] = w end
+	return w
+end
+
+function Sec:_color(idx, o)
+	local w = newW(self, "ColorPicker", idx, o)
+	w.Value = typeof(o.Default) == "Color3" and o.Default or Color3.new(1, 1, 1)
+	w.Transparency = o.Transparency
+	local c = self._s:ColorPicker({ Text = tostring(o.Title or o.Text or idx), Default = w.Value, Callback = function(col)
+		w.Value = col
+		if o.Callback then o.Callback(col) end
+		fire(w, col)
+	end })
+	w._ctrl = c
+	function w:SetValueRGB(col) if typeof(col) == "Color3" then self.Value = col c:Set(col) end end
+	function w:SetValue(v)
+		if typeof(v) == "Color3" then self:SetValueRGB(v)
+		elseif type(v) == "table" and v[1] then self:SetValueRGB(Color3.fromHSV(v[1], v[2] or 0, v[3] or 1)) end
+	end
+	if idx then O.Options[idx] = w end
+	return w
+end
+function Sec:AddColorPicker(idx, o) return self:_color(idx, o or {}) end
+
+function Sec:_keypicker(idx, o, parentToggle)
+	local w = newW(self, "KeyPicker", idx, o)
+	w.Mode = o.Mode or "Toggle"
+	w.Toggled = false
+	w.KeybindsToggle = { SetVisibility = function() end, SetText = function() end }
+	local kc = toKey(o.Default)
+	w.Value = kc and kc.Name or "None"
+	local holding = false
+	function w:GetState()
+		if self.Mode == "Always" then return true end
+		if self.Mode == "Hold" then return holding end
+		return self.Toggled
+	end
+	function w:SetValue(v)
+		if type(v) == "table" then
+			kc = toKey(v[1]) or kc
+			if v[2] then self.Mode = v[2] end
+		else
+			kc = toKey(v)
+		end
+		self.Value = kc and kc.Name or "None"
+		if self._ctrl then pcall(self._ctrl.Set, self._ctrl, kc) end
+		fire(self, self.Value)
+	end
+	local showUI = (not o.NoUI) or idx == "MenuKeybind"
+	if showUI then
+		w._ctrl = self._s:Keybind({ Text = tostring(o.Text or idx), Default = kc, Changed = function(k)
+			kc = k
+			w.Value = k and k.Name or "None"
+			fire(w, w.Value)
+		end })
+	end
+	local function press(state)
+		if o.Callback then task.spawn(o.Callback, state) end
+		if o.SyncToggleState and parentToggle then parentToggle:SetValue(state) end
+	end
+	table.insert(Window._conns, UIS.InputBegan:Connect(function(input, gp)
+		if gp or not kc or input.UserInputType ~= Enum.UserInputType.Keyboard or input.KeyCode ~= kc then return end
+		if w.Mode == "Toggle" then
+			w.Toggled = not w.Toggled
+			press(w.Toggled)
+		elseif w.Mode == "Hold" then
+			holding = true
+			press(true)
+		else
+			press(true)
+		end
+	end))
+	table.insert(Window._conns, UIS.InputEnded:Connect(function(input)
+		if w.Mode == "Hold" and holding and kc and input.KeyCode == kc then
+			holding = false
+			press(false)
+		end
+	end))
+	if idx then O.Options[idx] = w end
+	return w
+end
+function Sec:AddKeyPicker(idx, o) return self:_keypicker(idx, o or {}, nil) end
+
+-- tabs ---------------------------------------------------------------------
+local ICONS = { book = "info", user = "player", skull = "boss", eye = "visuals", code = "changelog", map = "teleport", users = "players", ellipsis = "misc", settings = "settings" }
+
+local function makeGroupbox(ztab, title, side)
+	return setmetatable({ _s = ztab:Section(tostring(title), side) }, Sec)
+end
+
+local function makeTab(ztab)
+	local t = {}
+	function t:AddLeftGroupbox(n) return makeGroupbox(ztab, n, "Left") end
+	function t:AddRightGroupbox(n) return makeGroupbox(ztab, n, "Right") end
+	t.AddGroupbox = t.AddLeftGroupbox
+	local function tabbox(side)
+		return function()
+			local tb = {}
+			function tb:AddTab(n) return makeGroupbox(ztab, n, side) end
+			return tb
+		end
+	end
+	t.AddLeftTabbox = tabbox("Left")
+	t.AddRightTabbox = tabbox("Right")
+	t.AddTabbox = t.AddLeftTabbox
+	return t
+end
+
+-- library ------------------------------------------------------------------
+function O:CreateWindow(o)
+	o = o or {}
+	Window = ZLib.CreateWindow({ Title = tostring(o.Title or "Zentynal"), Subtitle = tostring(o.Footer or "") })
+	local win = {}
+	function win:AddTab(name, icon)
+		return makeTab(Window:AddTab(tostring(name), ICONS[icon] or tostring(icon or name)))
+	end
+	return win
+end
+
+function O:Notify(o, t)
+	if type(o) ~= "table" then o = { Description = tostring(o), Time = t } end
+	if not Window then return end
+	pcall(function()
+		Window:Notify({ Title = o.Title, Content = tostring(o.Description or o.Text or ""), Duration = tonumber(o.Time) or 4 })
+	end)
+end
+function O:SetNotifySide() end
+function O:SetDPIScale(n) if Window then Window:SetScale((tonumber(n) or 100) / 100) end end
+function O:Unload() if Window then Window:Destroy() end end
+
+setmetatable(O, { __newindex = function(t, k, v)
+	rawset(t, k, v)
+	if k == "ToggleKeybind" and type(v) == "table" and v.Type == "KeyPicker" and Window then
+		local function apply() local kc = toKey(v.Value) if kc then Window:SetToggleKey(kc) end end
+		apply()
+		v:OnChanged(apply)
+	end
+end })
+
+-- theme / save manager stand-ins --------------------------------------------
+local Theme = {}
+function Theme:SetLibrary() end
+function Theme:SetFolder() end
+function Theme:ApplyToTab() end
+
+local Save = { Folder = "Zentynal", Ignore = {} }
+function Save:SetLibrary() end
+function Save:IgnoreThemeSettings() end
+function Save:SetIgnoreIndexes(l) for _, k in ipairs(l or {}) do self.Ignore[k] = true end end
+function Save:SetFolder(f) self.Folder = f end
+
+local canFile = type(writefile) == "function" and type(readfile) == "function" and type(isfile) == "function"
+local function ensureFolder()
+	if type(makefolder) ~= "function" or type(isfolder) ~= "function" then return end
+	local path = ""
+	for part in string.gmatch(Save.Folder, "[^/]+") do
+		path = (path == "") and part or (path .. "/" .. part)
+		if not isfolder(path) then pcall(makefolder, path) end
+	end
+end
+local function cfgPath(name) return Save.Folder .. "/" .. name .. ".json" end
+
+local function snapshot()
+	local d = {}
+	for k, w in pairs(O.Toggles) do d[k] = { t = "b", v = w.Value } end
+	for k, w in pairs(O.Options) do
+		if not Save.Ignore[k] and k ~= "SaveManager_ConfigName" then
+			if w.Type == "Slider" then d[k] = { t = "n", v = w.Value }
+			elseif w.Type == "Dropdown" then d[k] = { t = "d", v = w.Value }
+			elseif w.Type == "ColorPicker" then d[k] = { t = "c", v = { w.Value.R, w.Value.G, w.Value.B } }
+			elseif w.Type == "KeyPicker" then d[k] = { t = "k", v = w.Value, m = w.Mode } end
+		end
+	end
+	return d
+end
+
+local function loadSnapshot(d)
+	for k, e in pairs(d) do
+		pcall(function()
+			if e.t == "b" and O.Toggles[k] then O.Toggles[k]:SetValue(e.v)
+			elseif O.Options[k] then
+				local w = O.Options[k]
+				if e.t == "c" then w:SetValueRGB(Color3.new(e.v[1], e.v[2], e.v[3]))
+				elseif e.t == "k" then w:SetValue({ e.v, e.m })
+				else w:SetValue(e.v) end
+			end
+		end)
+	end
+end
+
+function Save:Load(name)
+	if not canFile or not isfile(cfgPath(name)) then return false, "no such config" end
+	local ok, d = pcall(function() return HttpService:JSONDecode(readfile(cfgPath(name))) end)
+	if not ok or type(d) ~= "table" then return false, "bad config file" end
+	loadSnapshot(d)
+	return true
+end
+
+function Save:BuildConfigSection(tab)
+	local gb = tab:AddRightGroupbox("Configuration")
+	gb:AddInput("SaveManager_ConfigName", { Text = "Config name", Default = "default", Placeholder = "default" })
+	local function name()
+		local n = O.Options.SaveManager_ConfigName._ctrl.Get()
+		n = tostring(n or ""):gsub("[^%w _%-]", "")
+		if n == "" then n = "default" end
+		return n
+	end
+	gb:AddButton("Save config", function()
+		if not canFile then return O:Notify({ Title = "Config", Description = "Your executor has no file access.", Time = 4 }) end
+		ensureFolder()
+		local n = name()
+		local ok = pcall(writefile, cfgPath(n), HttpService:JSONEncode(snapshot()))
+		O:Notify({ Title = "Config", Description = ok and ("Saved '" .. n .. "'") or "Save failed", Time = 3 })
+	end)
+	gb:AddButton("Load config", function()
+		local n = name()
+		local ok, err = Save:Load(n)
+		O:Notify({ Title = "Config", Description = ok and ("Loaded '" .. n .. "'") or tostring(err), Time = 3 })
+	end)
+	gb:AddButton("Set as autoload", function()
+		if not canFile then return end
+		ensureFolder()
+		local n = name()
+		pcall(writefile, Save.Folder .. "/autoload.txt", n)
+		O:Notify({ Title = "Config", Description = "'" .. n .. "' will load on start", Time = 3 })
+	end)
+end
+
+function Save:LoadAutoloadConfig()
+	if not canFile then return end
+	local p = Save.Folder .. "/autoload.txt"
+	if isfile(p) then
+		local ok, n = pcall(readfile, p)
+		if ok and n and n ~= "" then Save:Load(n) end
+	end
+end
+
+return O, Theme, Save
+end)()
 
 MoveNotify = function(p79, p80)
 	if rawget(Options.MoveNotificationMoves.Value, p80) then
