@@ -1895,7 +1895,12 @@ end
 -- library ------------------------------------------------------------------
 function O:CreateWindow(o)
 	o = o or {}
-	Window = ZLib.CreateWindow({ Title = tostring(o.Title or "Zentynal"), Subtitle = tostring(o.Footer or "") })
+	local okHub, Hub = pcall(function() return loadstring(game:HttpGet("https://raw.githubusercontent.com/HopeThisWorkPpp/Beyond-nen/main/ZentynalHub.lua"))() end)
+	if okHub and type(Hub) == "table" and Hub.Create then
+		local okW, w = pcall(Hub.Create, { Game = "The Strongest Battlegrounds", Supported = true })
+		if okW and w then Window = w pcall(function() Window:AddGroup("The Strongest Battlegrounds") end) end
+	end
+	if not Window then Window = ZLib.CreateWindow({ Title = tostring(o.Title or "Zentynal"), Subtitle = tostring(o.Footer or "") }) end
 	local win = {}
 	function win:AddTab(name, icon)
 		return makeTab(Window:AddTab(tostring(name), ICONS[icon] or tostring(icon or name)))
@@ -2088,34 +2093,12 @@ local v398 = t37["UI Settings"]:AddLeftGroupbox(bypassText("Settings"))
 Options = v371.Options
 Toggles = v371.Toggles
 Labels = v371.Labels
-task.spawn(function()
-	local response = nil
-
-	if response then
-		local parts = response:split("\n")
-		local s5 = ""
-
-		for k, part in pairs(parts) do
-			if part:sub(1, 2) == "+ " then
-				s5 ..= formatRichText(200, 255, 100, part)
-			elseif part:sub(1, 2) == "- " then
-				s5 ..= formatRichText(255, 65, 65, part)
-			else
-				s5 ..= part
-			end
-
-			if k ~= #s5 then
-				s5 ..= "\n"
-			end
-		end
-
-		v376:AddLabel({
-			Text = s5,
-			DoesWrap = true,
-			Size = 12
-		})
-	end
-end)
+v376:AddLabel({ Text = "v1.0.0 - Zentynal release", DoesWrap = true, Size = 12 })
+v376:AddLabel({ Text = "+ Movement: speed hack, fly, anime teleport, orbit, custom dashes", DoesWrap = true, Size = 12 })
+v376:AddLabel({ Text = "+ Combat: lock-on with prediction, attack all, skill bring and throw, trashcan launch, wall combo", DoesWrap = true, Size = 12 })
+v376:AddLabel({ Text = "+ Defense: anti-moves, anti-exploits, invisible block and counter", DoesWrap = true, Size = 12 })
+v376:AddLabel({ Text = "+ Visuals: box ESP, tracers, move notifications, world cleanup", DoesWrap = true, Size = 12 })
+v376:AddLabel({ Text = "+ Extras: free emotes, staff and anticheat detector, command bar", DoesWrap = true, Size = 12 })
 Settings:AddToggle("CommandBar", {
 	Text = "Command Bar",
 	Default = false
